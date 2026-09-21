@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spectrum Circle Editor</title>
+<style>
+  :root{
+    --bg:#12131a; --panel:#1b1d27; --line:#2c2f3d; --fg:#e8eaf2; --muted:#9aa0b5;
+    --accent:#7cc7ff; --accent-weak:#2b3c52;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--fg);
+    font-family:-apple-system,"Hiragino Kaku Gothic ProN","Noto Sans JP","Yu Gothic UI",sans-serif;
+    font-size:14px; line-height:1.6;
+  }
+  header{padding:18px 20px 12px; border-bottom:1px solid var(--line)}
+  header h1{margin:0; font-size:17px; letter-spacing:.02em}
+  header p{margin:4px 0 0; color:var(--muted); font-size:12.5px}
+  main{display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:20px; padding:20px; align-items:start}
+  @media (max-width:900px){ main{grid-template-columns:1fr} }
+
+  canvas{width:100%; height:auto; display:block; border-radius:8px; background:#000;
+         border:1px solid var(--line)}
+  .bar{display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; align-items:center}
+  .hint{color:var(--muted); font-size:12px; margin-top:8px}
+
+  button, .file{
+    background:var(--panel); color:var(--fg); border:1px solid var(--line);
+    border-radius:6px; padding:7px 13px; font-size:13px; cursor:pointer; font-family:inherit;
+  }
+  button:hover, .file:hover{border-color:var(--accent); color:var(--accent)}
+  button.primary{background:var(--accent-weak); border-color:var(--accent); color:var(--accent)}
+  .file input{display:none}
+
+  .panel{background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:4px 16px 16px}
+  .panel h2{font-size:12px; color:var(--muted); letter-spacing:.08em; margin:18px 0 6px;
+            text-transform:uppercase; border-bottom:1px solid var(--line); padding-bottom:6px}
+  .ctl{margin:11px 0}
+  .ctl label{display:flex; justify-content:space-between; font-size:12.5px; gap:10px}
+  .ctl label .val{color:var(--accent); font-variant-numeric:tabular-nums}
+  .ctl input[type=range]{width:100%; margin:3px 0 0; accent-color:var(--accent)}
+  .ctl input[type=text], .ctl select{
+    width:100%; margin-top:3px; background:#14161f; color:var(--fg);
+    border:1px solid var(--line); border-radius:5px; padding:5px 8px; font-family:inherit; font-size:13px;
+  }
+  .ctl.check label{justify-content:flex-start; gap:8px; cursor:pointer}
+  .ctl.check input{accent-color:var(--accent)}
+  pre{background:#14161f; border:1px solid var(--line); border-radius:6px; padding:10px;
+      font-size:11.5px; overflow:auto; max-height:200px; color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Spectrum Circle Editor</h1>
+  <p>円の大きさ・バーの本数・濃さをその場で調整して <code>brand.json</code> に書き出します。背景画像と音声を読み込むと実際の見え方で確認できます。</p>
+</header>
+
+<main>
+  <section>
+    <canvas id="cv" width="1280" height="720"></canvas>
+    <div class="bar">
+      <label class="file">背景画像を読み込む<input type="file" id="bgFile" accept="image/*"></label>
+      <label class="file">音声を読み込む<input type="file" id="audioFile" accept="audio/*"></label>
+      <button id="play">再生 / 停止</button>
+      <span class="hint" id="status">音声なし（ダミー波形で表示中）</span>
+    </div>
+    <p class="hint">
+      プレビューは輪郭確認用の近似です。最終的な見え方は
+      <code>python3 make_video.py --preview 12 ...</code> で実際のフレームを書き出して確認してください。
+    </p>
+  </section>
+
+  <aside class="panel">
+    <h2>円とバー</h2>
+    <div class="ctl"><label>円の半径 <span class="val" data-for="circle_inner_ratio"></span></label>
+      <input type="range" id="circle_inner_ratio" min="0.05" max="0.35" step="0.005"></div>
+    <div class="ctl"><label>バーの最大長 <span class="val" data-for="circle_bar_ratio"></span></label>
+      <input type="range" id="circle_bar_ratio" min="0.02" max="0.25" step="0.005"></div>
+    <div class="ctl"><label>バーの本数（周波数ビン） <span class="val" data-for="spectrum_bars"></span></label>
+      <input type="range" id="spectrum_bars" min="24" max="160" step="2"></div>
+    <div class="ctl"><label>バーのすき間 <span class="val" data-for="spectrum_gap_ratio"></span></label>
+      <input type="range" id="spectrum_gap_ratio" min="0" max="0.6" step="0.02"></div>
+    <div class="ctl check"><label><input type="checkbox" id="circle_mirror">左右対称にする（OFF＝1周に巻きつけ）</label></div>
+    <div class="ctl"><label>円周の線の濃さ <span class="val" data-for="circle_ring_alpha"></span></label>
+      <input type="range" id="circle_ring_alpha" min="0" max="160" step="2"></div>
+
+    <h2>濃さと反応</h2>
+    <div class="ctl"><label>不透明度 <span class="val" data-for="spectrum_opacity"></span></label>
+      <input type="range" id="spectrum_opacity" min="0.1" max="1" step="0.05"></div>
+    <div class="ctl"><label>発光 <span class="val" data-for="spectrum_glow"></span></label>
+      <input type="range" id="spectrum_glow" min="0" max="20" step="1"></div>
+    <div class="ctl"><label>解析ゲイン (dB) <span class="val" data-for="spectrum_gain_db"></span></label>
+      <input type="range" id="spectrum_gain_db" min="0" max="30" step="1"></div>
+    <div class="ctl"><label>表示する最高周波数 (Hz) <span class="val" data-for="spectrum_max_hz"></span></label>
+      <input type="range" id="spectrum_max_hz" min="2000" max="16000" step="500"></div>
+    <div class="ctl"><label>背景の黒幕 <span class="val" data-for="scrim_opacity"></span></label>
+      <input type="range" id="scrim_opacity" min="0" max="0.8" step="0.02"></div>
+
+    <h2>文字（配置確認用）</h2>
+    <div class="ctl"><label>曲名</label><input type="text" id="title"></div>
+    <div class="ctl"><label>作者</label><input type="text" id="subtitle"></div>
+    <div class="ctl"><label>チャンネル名</label><input type="text" id="channel_name"></div>
+    <div class="ctl"><label>登録を促す文言</label><input type="text" id="subscribe_text"></div>
+    <div class="ctl"><label>曲名の位置</label>
+      <select id="title_position"><option value="corner">左上に小さく</option><option value="center">中央に大きく</option></select></div>
+
+    <h2>書き出し</h2>
+    <div class="bar">
+      <button class="primary" id="export">brand.json を書き出す</button>
+      <label class="file">読み込む<input type="file" id="jsonFile" accept=".json,application/json"></label>
+      <button id="reset">既定値に戻す</button>
+    </div>
+    <pre id="dump"></pre>
+  </aside>
+</main>
+
+<script>
+// ---- 既定値（make_video.py の Brand と同じキー） ------------------------------
+const DEFAULTS = {
+  width:1920, height:1080, fps:30, crf:18, preset:"medium", audio_bitrate:"320k",
+  channel_name:"♪ Kotaro Sound",
+  subscribe_text:"チャンネル登録・高評価よろしくお願いします！",
+  subscribe_badge:"登録",
+  spectrum_shape:"circle", spectrum_colors:["#ffffff","#ffffff"],
+  spectrum_opacity:0.55, spectrum_bars:60, spectrum_gap_ratio:0.30,
+  spectrum_gain_db:16, spectrum_ascale:"sqrt", spectrum_max_hz:8000, spectrum_glow:6,
+  circle_inner_ratio:0.13, circle_bar_ratio:0.075, circle_mirror:false, circle_ring_alpha:46,
+  bar_width_ratio:0.76, bar_height_ratio:0.12,
+  title_position:"corner", scrim_opacity:0.42,
+  title_color:"#ffffff", subtitle_color:"#d7dbe8", accent_color:"#ff4d4d",
+  font_path:null, motion:"drift", fade_in:1.0, fade_out:2.0
+};
+// プレビュー専用（brand.json には出さない）
+const TEXT_ONLY = { title:"名前", subtitle:"Music by AI × Kotaro" };
+
+const RANGES = ["circle_inner_ratio","circle_bar_ratio","spectrum_bars","spectrum_gap_ratio",
+                "circle_ring_alpha","spectrum_opacity","spectrum_glow","spectrum_gain_db",
+                "spectrum_max_hz","scrim_opacity"];
+const TEXTS  = ["title","subtitle","channel_name","subscribe_text"];
+
+let state = {...DEFAULTS, ...TEXT_ONLY};
+const $ = id => document.getElementById(id);
+const cv = $("cv"), ctx = cv.getContext("2d");
+
+// ---- UI 同期 ----------------------------------------------------------------
+function syncToUI(){
+  for(const k of RANGES){ $(k).value = state[k]; }
+  for(const k of TEXTS){ $(k).value = state[k] ?? ""; }
+  $("circle_mirror").checked = !!state.circle_mirror;
+  $("title_position").value = state.title_position;
+  document.querySelectorAll(".val").forEach(el=>{
+    const k = el.dataset.for, v = state[k];
+    el.textContent = (k==="spectrum_bars"||k==="circle_ring_alpha"||k==="spectrum_max_hz"||k==="spectrum_gain_db"||k==="spectrum_glow")
+      ? v : Number(v).toFixed(3).replace(/0+$/,"").replace(/\.$/,"");
+  });
+  const out = {}; for(const k of Object.keys(DEFAULTS)) out[k] = state[k];
+  $("dump").textContent = JSON.stringify(out, null, 2);
+}
+RANGES.forEach(k => $(k).addEventListener("input", e=>{
+  state[k] = k==="spectrum_bars" ? parseInt(e.target.value,10) : parseFloat(e.target.value);
+  syncToUI();
+}));
+TEXTS.forEach(k => $(k).addEventListener("input", e=>{ state[k]=e.target.value; syncToUI(); }));
+$("circle_mirror").addEventListener("change", e=>{ state.circle_mirror=e.target.checked; syncToUI(); });
+$("title_position").addEventListener("change", e=>{ state.title_position=e.target.value; syncToUI(); });
+$("reset").addEventListener("click", ()=>{ state={...DEFAULTS, ...TEXT_ONLY}; syncToUI(); });
+
+$("export").addEventListener("click", ()=>{
+  const out = {}; for(const k of Object.keys(DEFAULTS)) out[k] = state[k];
+  const blob = new Blob([JSON.stringify(out,null,2)+"\n"], {type:"application/json"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = "brand.json"; a.click();
+  URL.revokeObjectURL(a.href);
+});
+$("jsonFile").addEventListener("change", async e=>{
+  const f = e.target.files[0]; if(!f) return;
+  try{
+    const loaded = JSON.parse(await f.text());
+    state = {...DEFAULTS, ...TEXT_ONLY, ...loaded};
+    syncToUI();
+  }catch(err){ alert("brand.json を読めませんでした: " + err.message); }
+});
+
+// ---- 素材の読み込み ---------------------------------------------------------
+let bgImage = null;
+$("bgFile").addEventListener("change", e=>{
+  const f = e.target.files[0]; if(!f) return;
+  const img = new Image();
+  img.onload = ()=>{ bgImage = img; };
+  img.src = URL.createObjectURL(f);
+});
+
+let audioEl = null, analyser = null, freqData = null, audioCtx = null;
+$("audioFile").addEventListener("change", e=>{
+  const f = e.target.files[0]; if(!f) return;
+  if(audioEl){ audioEl.pause(); }
+  audioEl = new Audio(URL.createObjectURL(f));
+  audioEl.loop = true;
+  audioCtx = audioCtx || new (window.AudioContext||window.webkitAudioContext)();
+  const src = audioCtx.createMediaElementSource(audioEl);
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 2048;
+  analyser.smoothingTimeConstant = 0.72;
+  freqData = new Float32Array(analyser.frequencyBinCount);
+  src.connect(analyser); analyser.connect(audioCtx.destination);
+  $("status").textContent = f.name + "（再生ボタンで開始）";
+});
+$("play").addEventListener("click", ()=>{
+  if(!audioEl){ $("status").textContent = "先に音声を読み込んでください"; return; }
+  if(audioCtx.state === "suspended") audioCtx.resume();
+  if(audioEl.paused){ audioEl.play(); $("status").textContent = "再生中"; }
+  else { audioEl.pause(); $("status").textContent = "停止中"; }
+});
+
+// ---- バーの高さ -------------------------------------------------------------
+function barValues(t){
+  const N = state.spectrum_bars, out = new Float32Array(N);
+  const fmin = 20, fmax = state.spectrum_max_hz;
+  if(analyser && audioEl && !audioEl.paused){
+    analyser.getFloatFrequencyData(freqData);
+    const nyq = audioCtx.sampleRate / 2, bins = freqData.length;
+    for(let i=0;i<N;i++){
+      const f0 = fmin*Math.pow(fmax/fmin, i/N), f1 = fmin*Math.pow(fmax/fmin, (i+1)/N);
+      const b0 = Math.max(0, Math.floor(f0/nyq*bins));
+      const b1 = Math.min(bins-1, Math.max(b0, Math.ceil(f1/nyq*bins)));
+      let db = -140;
+      for(let b=b0;b<=b1;b++) if(freqData[b] > db) db = freqData[b];
+      const fc = Math.sqrt(f0*f1);
+      db += Math.min(24, Math.max(-6, 7*Math.log2(fc/150))) + state.spectrum_gain_db;
+      out[i] = Math.min(1, Math.sqrt(Math.max(0, Math.pow(10, db/20))));
+    }
+  }else{
+    for(let i=0;i<N;i++){                       // 音声なしのときのダミー
+      const p = i/N;
+      out[i] = 0.18 + 0.55*Math.abs(Math.sin(t*1.7 + p*9))*(0.45 + 0.55*Math.sin(t*0.6 + p*3.1)**2)
+               * (1 - 0.45*p);
+    }
+  }
+  return out;
+}
+
+// ---- 描画 -------------------------------------------------------------------
+function sector(cx, cy, r0, r1, a0, a1){
+  const t0 = Math.min(a0,a1) - Math.PI/2, t1 = Math.max(a0,a1) - Math.PI/2;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r0, t0, t1);
+  ctx.arc(cx, cy, r1, t1, t0, true);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawText(W, H){
+  const u = H/1080, m = 52*u;
+  ctx.save();
+  ctx.shadowColor = "rgba(0,0,0,0.7)"; ctx.shadowBlur = 8*u; ctx.shadowOffsetY = 2*u;
+  ctx.textBaseline = "alphabetic";
+
+  if(state.title_position === "center"){
+    ctx.textAlign = "center";
+    ctx.fillStyle = state.title_color;
+    ctx.font = `${Math.round(64*u)}px sans-serif`;
+    ctx.fillText(state.title, W/2, H/2 + 10*u);
+    ctx.fillStyle = state.subtitle_color;
+    ctx.font = `${Math.round(26*u)}px sans-serif`;
+    ctx.fillText(state.subtitle, W/2, H/2 + 66*u);
+  }else{
+    ctx.textAlign = "left";
+    ctx.fillStyle = "rgba(255,255,255,0.6)";
+    ctx.fillRect(m, m, Math.max(2,4*u), 50*u);
+    ctx.fillStyle = state.title_color;
+    ctx.font = `${Math.round(40*u)}px sans-serif`;
+    ctx.fillText(state.title, m + 20*u, m + 34*u);
+    ctx.fillStyle = state.subtitle_color;
+    ctx.font = `${Math.round(25*u)}px sans-serif`;
+    ctx.fillText(state.subtitle, m + 20*u, m + 72*u);
+  }
+
+  ctx.textAlign = "left"; ctx.fillStyle = "#fff";
+  ctx.font = `${Math.round(30*u)}px sans-serif`;
+  ctx.fillText(state.channel_name, m, H - m);
+
+  ctx.textAlign = "right"; ctx.fillStyle = "#f2f4fa";
+  ctx.font = `${Math.round(25*u)}px sans-serif`;
+  ctx.fillText(state.subscribe_text, W - m, H - m);
+  const tw = ctx.measureText(state.subscribe_text).width;
+  ctx.font = `${Math.round(23*u)}px sans-serif`;
+  const bw = ctx.measureText(state.subscribe_badge).width + 36*u, bh = 38*u;
+  const bx = W - m - tw - 14*u - bw, by = H - m - bh + 6*u;
+  ctx.fillStyle = state.accent_color;
+  ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, bh/2); ctx.fill();
+  ctx.fillStyle = "#fff"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText(state.subscribe_badge, bx + bw/2, by + bh/2);
+  ctx.restore();
+}
+
+function frame(ms){
+  const t = ms/1000, W = cv.width, H = cv.height;
+
+  // 背景（cover配置）＋黒幕
+  ctx.fillStyle = "#0d0f16"; ctx.fillRect(0,0,W,H);
+  if(bgImage){
+    const s = Math.max(W/bgImage.width, H/bgImage.height);
+    const w = bgImage.width*s, h = bgImage.height*s;
+    ctx.drawImage(bgImage, (W-w)/2, (H-h)/2, w, h);
+  }
+  ctx.fillStyle = `rgba(0,0,0,${state.scrim_opacity})`; ctx.fillRect(0,0,W,H);
+
+  // スペクトラム
+  const vals = barValues(t);
+  const cx = W/2, cy = H/2;
+  const r0 = state.circle_inner_ratio*H, L = state.circle_bar_ratio*H;
+
+  if(state.circle_ring_alpha > 0){
+    ctx.save();
+    ctx.strokeStyle = `rgba(255,255,255,${state.circle_ring_alpha/255})`;
+    ctx.lineWidth = Math.max(1, 2*H/1080);
+    ctx.beginPath(); ctx.arc(cx, cy, r0, 0, Math.PI*2); ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.save();
+  ctx.globalAlpha = state.spectrum_opacity;
+  ctx.fillStyle = "#ffffff";
+  if(state.spectrum_glow > 0){
+    ctx.shadowColor = "rgba(255,255,255,0.85)";
+    ctx.shadowBlur = state.spectrum_glow * (H/1080) * 2.2;
+  }
+  const N = vals.length, span = state.circle_mirror ? Math.PI : Math.PI*2;
+  const sides = state.circle_mirror ? [1,-1] : [1];
+  for(const sgn of sides){
+    for(let i=0;i<N;i++){
+      const a0 = (i + state.spectrum_gap_ratio/2)/N*span;
+      const a1 = (i + 1 - state.spectrum_gap_ratio/2)/N*span;
+      sector(cx, cy, r0, r0 + Math.max(2, vals[i]*L), sgn*a0, sgn*a1);
+    }
+  }
+  ctx.restore();
+
+  drawText(W, H);
+  requestAnimationFrame(frame);
+}
+
+syncToUI();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

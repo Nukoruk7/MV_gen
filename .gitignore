@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+
+# 生成物と素材（コードだけを管理する）
+out/
+dbg/
+assets/*.png
+assets/*.jpg
+assets/*.wav
+assets/*.mp3
+assets/*.flac

@@ -1,0 +1,485 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+make_video.py -- 「音声 + 背景イラスト + 曲名」からオーディオスペクトラム付きの
+YouTube用動画を1本生成する。
+
+    python3 make_video.py --audio song.wav --bg art.png --title "夜明けのまえに" \
+                          --subtitle "Music & Lyrics by Kotaro" -o out/song.mp4
+
+全動画で共通の編集点（チャンネル名・登録を促す文言・スペクトラムの見た目）は
+brand.json に集約しているので、曲ごとに変えるのは --audio / --bg / --title だけ。
+
+スペクトラムの形は brand.json の spectrum_shape で切り替える:
+  "circle" … 画面中央に円形（バーが円周から外向きに伸びる）
+  "bar"    … 画面中央に横一列（上下対称）
+
+処理の流れ:
+  1) Pillow で「文字レイヤー」と「バー形状マスク」を、必要なら
+     「極座標変換マップ」を numpy でPNG/PGMとして先に描いておく
+     - ffmpeg の drawtext を使わないので日本語・改行・縁取りの扱いが楽
+     - バーのすき間はマスクを乗算するだけで表現できる
+  2) ffmpeg の filter_complex で
+       背景(cover配置+暗幕) → スペクトラム(半透明overlay) → 文字 → フェード
+     を1パスで合成し、H.264 + AAC で書き出す
+
+※ blend フィルタの直後には必ず format=rgb24 を置くこと。
+  省略するとフォーマット交渉で YUV になり、screen/multiply が色差平面にも
+  適用されて画面全体の色が壊れる。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+# 日本語フォント候補（先に見つかったものを使う）
+FONT_CANDIDATES = [
+    "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",   # Debian/Ubuntu (IPAGothic)
+    "/usr/share/fonts/opentype/ipafont-gothic/ipagp.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    "/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc",       # macOS
+    "C:/Windows/Fonts/meiryob.ttc",                           # Windows
+]
+
+
+def hex_rgb(s: str) -> tuple[int, int, int]:
+    s = s.lstrip("#")
+    return tuple(int(s[i:i + 2], 16) for i in (0, 2, 4))  # type: ignore[return-value]
+
+
+# ============================================================ 設定
+@dataclass
+class Brand:
+    """全動画で共通の“チャンネルの型”。brand.json から読み込む。"""
+    # 出力
+    width: int = 1920
+    height: int = 1080
+    fps: int = 30
+    crf: int = 18
+    preset: str = "medium"
+    audio_bitrate: str = "320k"
+    # 固定テキスト
+    channel_name: str = "♪ My Channel"
+    subscribe_text: str = "チャンネル登録・高評価よろしくお願いします！"
+    subscribe_badge: str = "登録"
+    # スペクトラム共通
+    spectrum_shape: str = "circle"     # "circle" / "bar"
+    spectrum_colors: list[str] = field(default_factory=lambda: ["#ffffff", "#ffffff"])
+    spectrum_opacity: float = 0.55     # 0〜1。下げるほど背景が透ける
+    spectrum_bars: int = 60            # バーの本数（＝表示する周波数ビンの数）
+    spectrum_gap_ratio: float = 0.30   # バー1本の幅に対するすき間の割合
+    spectrum_gain_db: float = 16.0     # 解析用に持ち上げる量（出力音声には影響しない）
+    spectrum_ascale: str = "sqrt"      # 振幅スケール lin/sqrt/cbrt/log
+    spectrum_max_hz: int = 8000        # 表示する最高周波数（ここまでを1周に割り当てる）
+    spectrum_glow: float = 6.0         # 発光（ぼかし）の強さ。0で無効
+    # 円形のとき
+    circle_inner_ratio: float = 0.13   # 画面高に対する円の半径
+    circle_bar_ratio: float = 0.075    # 画面高に対するバーの最大長
+    circle_mirror: bool = False        # True=左右対称 / False=低音→高音を1周に巻きつける
+    circle_ring_alpha: int = 46        # 円周に引く細い線の濃さ（0で消す）
+    # 横一列のとき
+    bar_width_ratio: float = 0.76      # 画面幅に対するスペクトラム全体の幅
+    bar_height_ratio: float = 0.12     # 画面高に対する“片側”の高さ（上下対称なので倍になる）
+    # その他の見た目
+    title_position: str = "corner"     # "corner"=左上に小さく / "center"=画面中央に大きく
+    scrim_opacity: float = 0.42        # 背景に重ねる黒幕の濃さ（文字を読みやすく）
+    title_color: str = "#ffffff"
+    subtitle_color: str = "#d7dbe8"
+    accent_color: str = "#ff4d4d"
+    font_path: str | None = None
+    motion: str = "drift"              # "drift"=背景をゆっくり動かす / "none"
+    fade_in: float = 1.0
+    fade_out: float = 2.0
+
+    @classmethod
+    def load(cls, path: Path | None) -> "Brand":
+        if path is None or not Path(path).exists():
+            return cls()
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        known = set(cls.__dataclass_fields__)
+        return cls(**{k: v for k, v in data.items() if k in known and v is not None})
+
+    def font(self, size: int) -> ImageFont.FreeTypeFont:
+        path = self.font_path or next((p for p in FONT_CANDIDATES if Path(p).exists()), None)
+        if path is None:
+            raise SystemExit("日本語フォントが見つかりません。brand.json の font_path を指定してください。")
+        return ImageFont.truetype(path, size)
+
+    @property
+    def is_circle(self) -> bool:
+        return self.spectrum_shape == "circle"
+
+    @property
+    def r_inner(self) -> float:
+        return self.circle_inner_ratio * self.height
+
+    @property
+    def bar_len(self) -> float:
+        return self.circle_bar_ratio * self.height
+
+    @property
+    def strip_size(self) -> tuple[int, int]:
+        """showfreqs を描く帯の大きさ。円形のときは“円周を伸ばした帯”になる。"""
+        if self.is_circle:
+            circumference = math.pi * (self.r_inner + self.bar_len) * (1 if self.circle_mirror else 2)
+            return int(circumference) // 2 * 2, int(self.bar_len) // 2 * 2
+        return (int(self.width * self.bar_width_ratio) // 2 * 2,
+                int(self.height * self.bar_height_ratio) // 2 * 2)
+
+
+# ============================================================ ffmpeg
+def ffmpeg_exe() -> str:
+    """PATH上のffmpegを優先し、無ければ pip の imageio-ffmpeg 同梱バイナリを使う。"""
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except ImportError:
+        raise SystemExit("ffmpeg がありません。`pip install imageio-ffmpeg` か ffmpeg を入れてください。")
+
+
+def audio_duration(ffmpeg: str, audio: Path) -> float:
+    """ffprobe が無い環境でも動くよう、ffmpeg の標準エラー出力から尺を読む。"""
+    proc = subprocess.run([ffmpeg, "-hide_banner", "-i", str(audio)], capture_output=True, text=True)
+    m = re.search(r"Duration:\s*(\d+):(\d\d):(\d\d\.\d+)", proc.stderr)
+    if not m:
+        raise SystemExit(f"音声の長さを取得できません: {audio}")
+    h, mi, s = m.groups()
+    return int(h) * 3600 + int(mi) * 60 + float(s)
+
+
+# ============================================================ 1) 文字レイヤー
+def draw_text_layer(b: Brand, title: str, subtitle: str, dest: Path) -> Path:
+    W, H = b.width, b.height
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    unit = H / 1080  # 1080pを基準にしたスケール係数（解像度を変えてもレイアウトが崩れない）
+
+    def text_w(s: str, f: ImageFont.FreeTypeFont) -> int:
+        return int(d.textlength(s, font=f))
+
+    def shadowed(xy, s, f, fill, anchor="la", blur=6):
+        """影付きテキスト。背景イラストが明るくても文字が沈まないようにする。"""
+        tmp = Image.new("RGBA", layer.size, (0, 0, 0, 0))
+        ImageDraw.Draw(tmp).text((xy[0], xy[1] + 3 * unit), s, font=f,
+                                 fill=(0, 0, 0, 175), anchor=anchor)
+        layer.alpha_composite(tmp.filter(ImageFilter.GaussianBlur(blur)))
+        d.text(xy, s, font=f, fill=fill, anchor=anchor)
+
+    def fit(s: str, size: int, limit: float) -> ImageFont.FreeTypeFont:
+        """上限幅に収まるまでフォントサイズを落とす。"""
+        f = b.font(size)
+        while text_w(s, f) > limit and size > int(18 * unit):
+            size -= 2
+            f = b.font(size)
+        return f
+
+    margin = int(52 * unit)
+
+    # --- 円周の細い線（バーの根元を締める）---
+    if b.is_circle and b.circle_ring_alpha > 0:
+        r0 = b.r_inner
+        d.ellipse([W / 2 - r0, H / 2 - r0, W / 2 + r0, H / 2 + r0],
+                  outline=(255, 255, 255, b.circle_ring_alpha), width=max(1, int(2 * unit)))
+
+    if b.title_position == "center":
+        # --- 画面中央に大きく（円形なら円の内側に収める）---
+        limit = b.r_inner * 2 * 0.82 if b.is_circle else W * 0.82
+        title_y = int(H / 2 - 18 * unit) if b.is_circle else int(H * 0.225)
+        font_title = fit(title, int((64 if b.is_circle else 76) * unit), limit)
+        shadowed((W / 2, title_y), title, font_title, b.title_color, anchor="mm", blur=10)
+
+        bar_w = min(int(text_w(title, font_title) * 0.55), int(limit * 0.5))
+        bar_y = title_y + int(font_title.size * 0.72)
+        d.rounded_rectangle([W / 2 - bar_w / 2, bar_y, W / 2 + bar_w / 2, bar_y + max(2, int(3 * unit))],
+                            radius=int(2 * unit), fill=(255, 255, 255, 120))
+        if subtitle:
+            shadowed((W / 2, bar_y + int(34 * unit)), subtitle,
+                     b.font(int((26 if b.is_circle else 30) * unit)), b.subtitle_color,
+                     anchor="mm", blur=6)
+    else:
+        # --- 左上の隅に小さく（曲名 + 作者。冒頭のタイトル演出は別で入れる前提）---
+        font_title = fit(title, int(40 * unit), W * 0.42)
+        font_by = b.font(int(25 * unit))
+        rule_w, text_x = max(2, int(4 * unit)), margin + int(20 * unit)
+        line_h = int(font_title.size * 1.28)
+        block_h = line_h + int(font_by.size * 1.1) if subtitle else int(font_title.size * 1.05)
+
+        d.rounded_rectangle([margin, margin, margin + rule_w, margin + block_h],
+                            radius=int(rule_w / 2), fill=(255, 255, 255, 150))
+        shadowed((text_x, margin - int(2 * unit)), title, font_title, b.title_color, anchor="la", blur=8)
+        if subtitle:
+            shadowed((text_x, margin + line_h), subtitle, font_by, b.subtitle_color,
+                     anchor="la", blur=6)
+
+    # --- 左下：チャンネル名 ---
+    shadowed((margin, H - margin), b.channel_name, b.font(int(30 * unit)),
+             "#ffffff", anchor="ls", blur=6)
+
+    # --- 右下：登録バッジ + 促進テキスト ---
+    font_note, font_badge = b.font(int(25 * unit)), b.font(int(23 * unit))
+    note_w = text_w(b.subscribe_text, font_note)
+    badge_h = int(38 * unit)
+    badge_w = text_w(b.subscribe_badge, font_badge) + int(18 * unit) * 2
+    base_y, x_right = H - margin, W - margin
+
+    shadowed((x_right, base_y), b.subscribe_text, font_note, "#f2f4fa", anchor="rs", blur=6)
+    bx1 = x_right - note_w - int(14 * unit)
+    by1 = base_y - badge_h + int(6 * unit)
+    d.rounded_rectangle([bx1 - badge_w, by1, bx1, by1 + badge_h],
+                        radius=int(badge_h / 2), fill=b.accent_color)
+    d.text((bx1 - badge_w / 2, by1 + badge_h / 2), b.subscribe_badge,
+           font=font_badge, fill="#ffffff", anchor="mm")
+
+    layer.save(dest)
+    return dest
+
+
+# ============================================================ 2) バー形状マスク
+def draw_bar_mask(b: Brand, dest: Path) -> Path:
+    """バーのすき間と（2色指定なら）グラデーションを表すマスク。
+    白いバー(showfreqs)にこれを乗算するだけで“色付き＆すき間あり”のバーになる。"""
+    w, h = b.strip_size
+    n = b.spectrum_bars
+    c0, c1 = hex_rgb(b.spectrum_colors[0]), hex_rgb(b.spectrum_colors[-1])
+    mask = Image.new("RGB", (w, h), (0, 0, 0))
+    d = ImageDraw.Draw(mask)
+    bar_w = w / n
+    gap = bar_w * b.spectrum_gap_ratio
+    for i in range(n):
+        t = i / max(n - 1, 1)
+        color = tuple(int(c0[k] + (c1[k] - c0[k]) * t) for k in range(3))
+        d.rectangle([i * bar_w + gap / 2, 0, (i + 1) * bar_w - gap / 2 - 1, h], fill=color)
+    mask.save(dest)
+    return dest
+
+
+# ============================================================ 3) 極座標変換マップ
+def write_polar_maps(b: Brand, xmap: Path, ymap: Path) -> None:
+    """帯状のスペクトラムを円環に貼り替えるための remap 用マップを作る。
+
+    出力画素(x, y) ごとに「帯のどこを持ってくるか」を記録した2枚のグレースケール画像。
+      角度 → 帯の横位置（低音が真上、時計回り。mirror=Trueなら左右対称）
+      中心からの距離 → 帯の縦位置（円周が帯の下端＝バーの根元）
+    円環の外側は範囲外の座標を書いておき、remap の fill=black で黒く埋める。
+    """
+    import numpy as np   # 円形のときだけ必要
+
+    W, H = b.width, b.height
+    sw, sh = b.strip_size
+    r0, L = b.r_inner, b.bar_len
+
+    y, x = np.mgrid[0:H, 0:W]
+    dx, dy = x - W / 2, y - H / 2
+    r = np.hypot(dx, dy)
+    ang = np.mod(np.arctan2(dx, -dy), 2 * np.pi)          # 0=真上、時計回り
+    u = (np.where(ang <= np.pi, ang, 2 * np.pi - ang) / np.pi) if b.circle_mirror else ang / (2 * np.pi)
+    v = (r - r0) / L
+    inside = (v >= 0) & (v < 1)
+
+    OUT = 65535                                            # 範囲外＝fill色で塗られる
+    mx = np.where(inside, np.clip(u * (sw - 1), 0, sw - 1), OUT).astype(np.uint16)
+    my = np.where(inside, np.clip((sh - 1) * (1 - v), 0, sh - 1), OUT).astype(np.uint16)
+
+    for arr, path in ((mx, xmap), (my, ymap)):             # 16bit PGM (P5) で書き出す
+        h_, w_ = arr.shape
+        with open(path, "wb") as f:
+            f.write(f"P5\n{w_} {h_}\n65535\n".encode())
+            f.write(arr.astype(">u2").tobytes())
+
+
+# ============================================================ 4) フィルタグラフ
+def build_filtergraph(b: Brand, duration: float, with_audio: bool = True) -> str:
+    """with_audio=False のときは音声出力を作らない（--preview で1枚だけ書き出すとき用）。"""
+    W, H, fps = b.width, b.height, b.fps
+    sw, sh = b.strip_size
+    fade_out_st = max(0.0, duration - b.fade_out)
+
+    # 背景: 画面を埋めるcover配置 → 黒幕 →（任意で）ゆっくりドリフト
+    if b.motion == "drift":
+        over = 1.06  # 動かす余白ぶんだけ大きめにスケール
+        bg = (f"scale={int(W * over)}:{int(H * over)}:force_original_aspect_ratio=increase,"
+              f"crop={W}:{H}:x='(in_w-out_w)/2+sin(t/9)*(in_w-out_w)/2'"
+              f":y='(in_h-out_h)/2+cos(t/13)*(in_h-out_h)/2'")
+    else:
+        bg = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}"
+
+    # 解析用の前処理:
+    #  aresample     … 表示したい最高周波数の2倍にリサンプル＝目盛りを可聴域に集中させる
+    #  firequalizer  … 高域ほど持ち上げる傾斜EQ。低音だけ巨大になるのを防ぐ
+    #  volume        … バーの振れ幅の調整（出力音声とは別系統なので音質に影響しない）
+    tilt = "firequalizer=gain='min(24\\,max(-6\\,7*log(max(f\\,25)/150)/log(2)))'"
+    analyse = f"aresample={b.spectrum_max_hz * 2},{tilt},volume={b.spectrum_gain_db}dB"
+
+    g = [
+        # --- 背景レイヤー ---
+        f"[0:v]{bg},setsar=1,"
+        f"drawbox=x=0:y=0:w=iw:h=ih:color=black@{b.scrim_opacity}:t=fill,format=rgb24[bg]",
+
+        # --- 音声を「出力用」と「解析用」に分岐 ---
+        *(["[1:a]asplit=2[a_out][a_vis]"] if with_audio else []),
+
+        # --- 白いバーの帯を作り、マスクを乗算して色とすき間を与える ---
+        f"[{'a_vis' if with_audio else '1:a'}]{analyse},"
+        f"showfreqs=s={b.spectrum_bars}x{sh}:mode=bar:ascale={b.spectrum_ascale}:fscale=log:"
+        f"win_size=1024:win_func=hann:averaging=2:cmode=combined:colors=white|white:rate={fps},"
+        f"scale={sw}:{sh}:flags=neighbor,format=rgb24[bars]",
+        "[3:v]format=rgb24[mask]",
+        "[bars][mask]blend=all_mode=multiply:shortest=1,format=rgb24[strip]",
+    ]
+
+    if b.is_circle:
+        # --- 帯を円環に貼り替える（入力4=xmap, 5=ymap）---
+        g += [
+            "[4:v]format=gray16le[xmap]",
+            "[5:v]format=gray16le[ymap]",
+            "[strip][xmap][ymap]remap=fill=black,format=rgb24[shaped]",
+        ]
+    else:
+        # --- 上下対称にして画面中央へ配置 ---
+        g += [
+            "[strip]split=2[sp_top][sp_bottom_src]",
+            "[sp_bottom_src]vflip[sp_bottom]",
+            "[sp_top][sp_bottom]vstack=inputs=2[stacked]",
+            f"[stacked]pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black,format=rgb24[shaped]",
+        ]
+
+    if b.spectrum_glow > 0:
+        # ぼかしたコピーをscreen合成して“発光”させる
+        g += [
+            "[shaped]split=2[sp_raw][sp_blur]",
+            f"[sp_blur]gblur=sigma={b.spectrum_glow}[sp_glow]",
+            "[sp_raw][sp_glow]blend=all_mode=screen,format=rgb24[spec]",
+        ]
+    else:
+        g += ["[shaped]copy[spec]"]
+
+    # --- 明るさをそのまま不透明度に変換して重ねる（黒い部分は完全に透明）---
+    k = b.spectrum_opacity / 3.0
+    g += [
+        f"[spec]format=rgba,colorchannelmixer=aa=0:ar={k:.4f}:ag={k:.4f}:ab={k:.4f}[spec_a]",
+        "[bg][spec_a]overlay=0:0:format=rgb:shortest=1[v_spec]",
+
+        # --- 文字レイヤーを重ねる ---
+        "[v_spec][2:v]overlay=0:0:format=rgb:eof_action=repeat[v_txt]",
+
+    ]
+
+    # --- 前後フェード（--preview のときは1枚だけなので掛けない）---
+    vtail = []
+    if b.fade_in > 0:
+        vtail.append(f"fade=t=in:st=0:d={b.fade_in}")
+    if b.fade_out > 0:
+        vtail.append(f"fade=t=out:st={fade_out_st:.3f}:d={b.fade_out}")
+    vtail.append("format=yuv420p" if with_audio else "format=rgb24")
+    g.append("[v_txt]" + ",".join(vtail) + "[vout]")
+
+    if with_audio:
+        atail = []
+        if b.fade_in > 0:
+            atail.append(f"afade=t=in:st=0:d={b.fade_in}")
+        if b.fade_out > 0:
+            atail.append(f"afade=t=out:st={fade_out_st:.3f}:d={b.fade_out}")
+        g.append("[a_out]" + (",".join(atail) if atail else "anull") + "[aout]")
+
+    return ";".join(g)
+
+
+# ============================================================ 5) レンダリング
+def render(audio: Path, bg: Path, title: str, subtitle: str, out: Path,
+           brand_path: Path | None = None, dry_run: bool = False, keep_layers: bool = False,
+           preview: float | None = None) -> Path:
+    """preview に秒数を渡すと、その時点の1フレームだけをPNGで書き出す（設定の確認用）。"""
+    b = Brand.load(brand_path)
+    ffmpeg = ffmpeg_exe()
+    dur = audio_duration(ffmpeg, audio)
+    if preview is not None:
+        out = out.with_suffix(".png")
+        b.fade_in = b.fade_out = 0.0     # 1枚だけなので前後フェードは無効化する
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    text_png = out.with_suffix(".text.png")
+    mask_png = out.with_suffix(".mask.png")
+    xmap_pgm = out.with_suffix(".xmap.pgm")
+    ymap_pgm = out.with_suffix(".ymap.pgm")
+    layers = [text_png, mask_png]
+
+    draw_text_layer(b, title, subtitle, text_png)
+    draw_bar_mask(b, mask_png)
+
+    cmd = [
+        ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-stats",
+        "-loop", "1", "-framerate", str(b.fps), "-i", str(bg),        # 0: 背景イラスト
+        *(["-ss", f"{preview:.3f}"] if preview is not None else []),
+        "-i", str(audio),                                             # 1: 音声
+        "-i", str(text_png),                                          # 2: 文字レイヤー
+        "-loop", "1", "-framerate", str(b.fps), "-i", str(mask_png),  # 3: バー形状マスク
+    ]
+    if b.is_circle:
+        write_polar_maps(b, xmap_pgm, ymap_pgm)
+        layers += [xmap_pgm, ymap_pgm]
+        cmd += ["-loop", "1", "-framerate", str(b.fps), "-i", str(xmap_pgm),   # 4: xmap
+                "-loop", "1", "-framerate", str(b.fps), "-i", str(ymap_pgm)]   # 5: ymap
+    cmd += ["-filter_complex", build_filtergraph(b, dur, with_audio=preview is None),
+            "-map", "[vout]"]
+    if preview is not None:
+        cmd += ["-frames:v", "1", str(out)]
+    else:
+        cmd += [
+            "-map", "[aout]",
+            "-c:v", "libx264", "-preset", b.preset, "-crf", str(b.crf),
+            "-pix_fmt", "yuv420p", "-r", str(b.fps),
+            "-c:a", "aac", "-b:a", b.audio_bitrate, "-ar", "48000",
+            "-movflags", "+faststart", "-shortest", str(out),
+        ]
+    if dry_run:
+        print(" ".join(cmd))
+        return out
+
+    if preview is not None:
+        print(f"[preview] {title} / {preview:.1f}s の1フレーム -> {out}")
+    else:
+        print(f"[render] {title} / {dur:.1f}s ({b.spectrum_shape}) -> {out}")
+    subprocess.run(cmd, check=True)
+    if not keep_layers:
+        for f in layers:
+            f.unlink(missing_ok=True)
+    print(f"[done] {out} ({out.stat().st_size / 1e6:.1f} MB)")
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description="背景画像・音声・曲名からスペクトラム付き動画を作る")
+    p.add_argument("--audio", required=True, type=Path, help="音声ファイル (wav/mp3/flac)")
+    p.add_argument("--bg", required=True, type=Path, help="背景イラスト (png/jpg)")
+    p.add_argument("--title", required=True, help="曲名")
+    p.add_argument("--subtitle", default="", help="サブタイトル・クレジット（任意）")
+    p.add_argument("-o", "--out", type=Path, default=Path("out/output.mp4"))
+    p.add_argument("--brand", type=Path, default=Path(__file__).with_name("brand.json"))
+    p.add_argument("--dry-run", action="store_true", help="ffmpegコマンドを表示するだけ")
+    p.add_argument("--keep-layers", action="store_true", help="中間ファイルを残す（確認用）")
+    p.add_argument("--preview", type=float, metavar="SEC",
+                   help="その秒数の1フレームだけをPNGで書き出す（設定の確認用・数秒で終わる）")
+    a = p.parse_args(argv)
+
+    for f in (a.audio, a.bg):
+        if not f.exists():
+            raise SystemExit(f"ファイルがありません: {f}")
+    render(a.audio, a.bg, a.title, a.subtitle, a.out, a.brand, a.dry_run, a.keep_layers, a.preview)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
