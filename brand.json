@@ -16,7 +16,7 @@
   "spectrum_opacity": 0.3,
   "spectrum_bars": 102,
   "spectrum_gap_ratio": 0.46,
-  "spectrum_gain_db": 11,
+  "spectrum_gain_db": 18,
   "spectrum_ascale": "sqrt",
   "spectrum_max_hz": 16000,
   "spectrum_glow": 20,
