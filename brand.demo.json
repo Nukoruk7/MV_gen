@@ -18,7 +18,11 @@
   "spectrum_gap_ratio": 0.3,
   "spectrum_gain_db": 16.0,
   "spectrum_ascale": "sqrt",
+  "spectrum_min_hz": 20,
   "spectrum_max_hz": 8000,
+  "spectrum_tilt_db_oct": 7.0,
+  "analyser_fft_size": 2048,
+  "analyser_smoothing": 0.72,
   "spectrum_glow": 6.0,
   "circle_inner_ratio": 0.13,
   "circle_bar_ratio": 0.075,
@@ -26,6 +30,7 @@
   "circle_ring_alpha": 46,
   "bar_width_ratio": 0.76,
   "bar_height_ratio": 0.12,
+  "title_position": "corner",
   "scrim_opacity": 0.42,
   "title_color": "#ffffff",
   "subtitle_color": "#d7dbe8",
@@ -33,6 +38,5 @@
   "font_path": null,
   "motion": "drift",
   "fade_in": 1.0,
-  "fade_out": 2.0,
-  "title_position": "corner"
+  "fade_out": 2.0
 }

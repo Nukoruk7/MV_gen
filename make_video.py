@@ -82,7 +82,11 @@ class Brand:
     spectrum_gap_ratio: float = 0.30   # バー1本の幅に対するすき間の割合
     spectrum_gain_db: float = 16.0     # 解析用に持ち上げる量（出力音声には影響しない）
     spectrum_ascale: str = "sqrt"      # 振幅スケール lin/sqrt/cbrt/log
+    spectrum_min_hz: int = 20          # 表示する最低周波数
     spectrum_max_hz: int = 8000        # 表示する最高周波数（ここまでを1周に割り当てる）
+    spectrum_tilt_db_oct: float = 7.0  # 高域を持ち上げる傾斜(dB/oct)。0で無効
+    analyser_fft_size: int = 2048      # AnalyserNode.fftSize（大きいほど周波数が細かく反応が鈍い）
+    analyser_smoothing: float = 0.72   # AnalyserNode.smoothingTimeConstant（大きいほど滑らか）
     spectrum_glow: float = 6.0         # 発光（ぼかし）の強さ。0で無効
     # 円形のとき
     circle_inner_ratio: float = 0.13   # 画面高に対する円の半径
@@ -410,11 +414,15 @@ def render(audio: Path, bg: Path, title: str, subtitle: str, out: Path,
     draw_bar_mask(b, mask_png)
 
     # --- バーの高さを、エディタと同じ計算で求める ---
-    print(f"[+] 音声を解析中… ({b.spectrum_bars}本 / 〜{b.spectrum_max_hz}Hz)")
+    print(f"[+] 音声を解析中… ({b.spectrum_bars}本 / {b.spectrum_min_hz}〜{b.spectrum_max_hz}Hz"
+          f" / FFT {b.analyser_fft_size} / 平滑化 {b.analyser_smoothing})")
     samples = spectrum.decode_mono(ffmpeg, audio)
-    values = spectrum.bar_values(samples, spectrum.SAMPLE_RATE, b.spectrum_bars,
-                                 b.spectrum_max_hz, b.spectrum_gain_db,
-                                 b.spectrum_ascale, b.fps)
+    values = spectrum.bar_values(
+        samples, spectrum.SAMPLE_RATE, b.fps,
+        bars=b.spectrum_bars, min_hz=b.spectrum_min_hz, max_hz=b.spectrum_max_hz,
+        gain_db=b.spectrum_gain_db, ascale=b.spectrum_ascale,
+        tilt_db_oct=b.spectrum_tilt_db_oct, fft_size=b.analyser_fft_size,
+        smoothing=b.analyser_smoothing)
     if preview is not None:                       # 1枚だけならその時点のものを使う
         values = values[min(len(values) - 1, max(0, int(preview * b.fps))):][:1]
     hit = float((values >= 0.999).mean()) * 100

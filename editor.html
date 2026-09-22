@@ -109,6 +109,22 @@
       <div class="ctl"><label>背景の黒幕 <span class="val" data-for="scrim_opacity"></span></label>
         <input type="range" id="scrim_opacity" min="0" max="0.8" step="0.02"></div>
 
+      <h2>解析（動画と共通）</h2>
+      <div class="ctl"><label for="analyser_fft_size">FFTサイズ <span class="val" data-for="analyser_fft_size"></span></label>
+        <select id="analyser_fft_size">
+          <option value="512">512（反応が速い・粗い）</option>
+          <option value="1024">1024</option>
+          <option value="2048">2048（既定）</option>
+          <option value="4096">4096</option>
+          <option value="8192">8192（細かい・鈍い）</option>
+        </select></div>
+      <div class="ctl"><label>平滑化 <span class="val" data-for="analyser_smoothing"></span></label>
+        <input type="range" id="analyser_smoothing" min="0" max="0.95" step="0.01"></div>
+      <div class="ctl"><label>最低周波数 <span class="val" data-for="spectrum_min_hz"></span></label>
+        <input type="range" id="spectrum_min_hz" min="20" max="500" step="5"></div>
+      <div class="ctl"><label>高域の持ち上げ (dB/oct) <span class="val" data-for="spectrum_tilt_db_oct"></span></label>
+        <input type="range" id="spectrum_tilt_db_oct" min="0" max="12" step="0.5"></div>
+
       <h2>文字（配置確認用）</h2>
       <div class="ctl"><label for="title">曲名</label><input type="text" id="title"></div>
       <div class="ctl"><label for="subtitle">作者</label><input type="text" id="subtitle"></div>
@@ -137,7 +153,9 @@ const DEFAULTS = {
   subscribe_badge:"登録",
   spectrum_shape:"circle", spectrum_colors:["#ffffff","#ffffff"],
   spectrum_opacity:0.55, spectrum_bars:60, spectrum_gap_ratio:0.30,
-  spectrum_gain_db:16, spectrum_ascale:"sqrt", spectrum_max_hz:8000, spectrum_glow:6,
+  spectrum_gain_db:16, spectrum_ascale:"sqrt",
+  spectrum_min_hz:20, spectrum_max_hz:8000, spectrum_tilt_db_oct:7,
+  analyser_fft_size:2048, analyser_smoothing:0.72, spectrum_glow:6,
   circle_inner_ratio:0.13, circle_bar_ratio:0.075, circle_mirror:false, circle_ring_alpha:46,
   bar_width_ratio:0.76, bar_height_ratio:0.12,
   title_position:"corner", scrim_opacity:0.42,
@@ -145,10 +163,12 @@ const DEFAULTS = {
   font_path:null, motion:"drift", fade_in:1.0, fade_out:2.0
 };
 const TEXT_ONLY = { title:"名前", subtitle:"Music by AI × Kotaro" };
-const INTS = ["spectrum_bars","circle_ring_alpha","spectrum_max_hz","spectrum_gain_db","spectrum_glow"];
+const INTS = ["spectrum_bars","circle_ring_alpha","spectrum_min_hz","spectrum_max_hz",
+              "spectrum_gain_db","spectrum_glow","analyser_fft_size"];
 const RANGES = ["circle_inner_ratio","circle_bar_ratio","spectrum_bars","spectrum_gap_ratio",
                 "circle_ring_alpha","spectrum_opacity","spectrum_glow","spectrum_gain_db",
-                "spectrum_max_hz","scrim_opacity"];
+                "spectrum_min_hz","spectrum_max_hz","spectrum_tilt_db_oct",
+                "analyser_smoothing","scrim_opacity"];
 const TEXTS = ["title","subtitle","channel_name","subscribe_text"];
 
 let state = {...DEFAULTS, ...TEXT_ONLY};
@@ -163,6 +183,7 @@ function brandJSON(){
 }
 function syncToUI(){
   for (const k of RANGES) $(k).value = state[k];
+  $("analyser_fft_size").value = state.analyser_fft_size;
   for (const k of TEXTS) $(k).value = state[k] ?? "";
   $("circle_mirror").checked = !!state.circle_mirror;
   $("title_position").value = state.title_position;
@@ -173,8 +194,12 @@ function syncToUI(){
   $("dump").textContent = brandJSON();
 }
 for (const k of RANGES) $(k).addEventListener("input", e => {
-  state[k] = k === "spectrum_bars" ? parseInt(e.target.value,10) : parseFloat(e.target.value);
+  state[k] = INTS.includes(k) ? parseInt(e.target.value,10) : parseFloat(e.target.value);
   syncToUI();
+  applyAnalyser();
+});
+$("analyser_fft_size").addEventListener("change", e => {
+  state.analyser_fft_size = parseInt(e.target.value,10); syncToUI(); applyAnalyser();
 });
 for (const k of TEXTS) $(k).addEventListener("input", e => { state[k] = e.target.value; syncToUI(); });
 $("circle_mirror").addEventListener("change", e => { state.circle_mirror = e.target.checked; syncToUI(); });
@@ -268,8 +293,7 @@ $("play").addEventListener("click", async () => {
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
     const src = audioCtx.createMediaElementSource(audioEl);
     analyser = audioCtx.createAnalyser();
-    analyser.fftSize = 2048;
-    analyser.smoothingTimeConstant = 0.72;
+    applyAnalyser();
     freqData = new Float32Array(analyser.frequencyBinCount);
     src.connect(analyser); analyser.connect(audioCtx.destination);
     wired = true;
@@ -282,6 +306,23 @@ $("play").addEventListener("click", async () => {
     audioEl.pause(); $("play").textContent = "再生";
   }
 });
+
+/* スライダーの値を AnalyserNode に流し込む。
+   fftSize を変えると取り出す配列の長さも変わるので作り直す。 */
+function applyAnalyser(){
+  if (!analyser) return;
+  const size = state.analyser_fft_size;
+  if (analyser.fftSize !== size){
+    analyser.fftSize = size;
+    freqData = new Float32Array(analyser.frequencyBinCount);
+  }
+  analyser.smoothingTimeConstant = Math.min(0.95, Math.max(0, state.analyser_smoothing));
+}
+
+/* 高域ほど持ち上げる傾斜。spectrum.py の tilt_db() と同じ式 */
+function tiltDb(f){
+  return Math.min(24, Math.max(-6, state.spectrum_tilt_db_oct * Math.log2(Math.max(f,25)/150)));
+}
 
 // ---- バーの高さ -------------------------------------------------------------
 /* 振幅の圧し方。spectrum.py の _scale() と同じ式にしておくこと */
@@ -296,7 +337,7 @@ function ascale(x){
 /* バーの高さ。動画側は spectrum.py が同じ計算をしている（片方を直したら両方直す） */
 function barValues(t){
   const N = state.spectrum_bars, out = new Float32Array(N);
-  const fmin = 20, fmax = state.spectrum_max_hz;
+  const fmin = Math.max(1, state.spectrum_min_hz), fmax = state.spectrum_max_hz;
   if (analyser && audioEl && !audioEl.paused){
     analyser.getFloatFrequencyData(freqData);
     const nyq = audioCtx.sampleRate / 2, bins = freqData.length;
@@ -307,7 +348,7 @@ function barValues(t){
       let db = -140;
       for (let b=b0;b<=b1;b++) if (freqData[b] > db) db = freqData[b];
       const fc = Math.sqrt(f0*f1);
-      db += Math.min(24, Math.max(-6, 7*Math.log2(fc/150))) + state.spectrum_gain_db;
+      db += tiltDb(fc) + state.spectrum_gain_db;
       out[i] = Math.min(1, ascale(Math.max(0, Math.pow(10, db/20))));
     }
   } else {

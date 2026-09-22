@@ -17,9 +17,11 @@ import numpy as np
 
 # ブラウザの AudioContext の既定。エディタ側の解析もこの周波数で動く。
 SAMPLE_RATE = 48000
+
+# 既定値（brand.json で上書きされる）
 FFT_SIZE = 2048          # AnalyserNode.fftSize
 SMOOTHING = 0.72         # AnalyserNode.smoothingTimeConstant
-F_MIN = 20.0             # 帯域の下端
+TILT_PIVOT_HZ = 150.0    # 傾斜EQの支点。ここを境に上を持ち上げ、下を下げる
 
 
 def decode_mono(ffmpeg: str, audio, sample_rate: int = SAMPLE_RATE) -> np.ndarray:
@@ -39,6 +41,14 @@ def _blackman(n: int) -> np.ndarray:
     return 0.42 - 0.5 * np.cos(2 * np.pi * k / n) + 0.08 * np.cos(4 * np.pi * k / n)
 
 
+def tilt_db(freq: np.ndarray, db_per_oct: float) -> np.ndarray:
+    """高域ほど持ち上げる傾斜。editor.html の tiltDb() と同じ式。
+
+    低音だけが巨大にならないようにするためのもの。0 で無効。
+    """
+    return np.clip(db_per_oct * np.log2(np.maximum(freq, 25.0) / TILT_PIVOT_HZ), -6.0, 24.0)
+
+
 def _scale(x: np.ndarray, ascale: str) -> np.ndarray:
     """振幅の圧し方。editor.html と同じ式。"""
     if ascale == "lin":
@@ -50,20 +60,26 @@ def _scale(x: np.ndarray, ascale: str) -> np.ndarray:
     return np.sqrt(x)                                   # sqrt（既定）
 
 
-def bar_values(samples: np.ndarray, sample_rate: int, bars: int, max_hz: float,
-               gain_db: float, ascale: str, fps: int) -> np.ndarray:
-    """1フレームごと・1バーごとの高さ（0〜1）を返す。"""
+def bar_values(samples: np.ndarray, sample_rate: int, fps: int, *, bars: int,
+               min_hz: float, max_hz: float, gain_db: float, ascale: str,
+               tilt_db_oct: float = 7.0, fft_size: int = FFT_SIZE,
+               smoothing: float = SMOOTHING) -> np.ndarray:
+    """1フレームごと・1バーごとの高さ（0〜1）を返す。
+
+    引数は brand.json の設定そのままで、editor.html の barValues() と対になる。
+    """
+    fft_size = int(fft_size)
     hop = max(1, round(sample_rate / fps))
-    win = _blackman(FFT_SIZE).astype(np.float32)
+    win = _blackman(fft_size).astype(np.float32)
     n_frames = max(1, int(np.ceil(len(samples) / hop)))
 
     # 帯域の区切りと、高域を持ち上げる傾斜（エディタと同じ）
-    edges = F_MIN * (max_hz / F_MIN) ** (np.arange(bars + 1) / bars)
+    min_hz = max(1.0, float(min_hz))
+    edges = min_hz * (max_hz / min_hz) ** (np.arange(bars + 1) / bars)
     centers = np.sqrt(edges[:-1] * edges[1:])
-    tilt_db = np.clip(7.0 * np.log2(np.maximum(centers, 25.0) / 150.0), -6.0, 24.0)
 
     # 各バーが見る FFT ビンの範囲（editor.html の添字計算をそのまま移した）
-    n_bins = FFT_SIZE // 2 + 1
+    n_bins = fft_size // 2 + 1
     nyq = sample_rate / 2
     spans = []
     for i in range(bars):
@@ -71,17 +87,17 @@ def bar_values(samples: np.ndarray, sample_rate: int, bars: int, max_hz: float,
         b1 = min(n_bins - 1, max(b0, int(np.ceil(edges[i + 1] / nyq * n_bins))))
         spans.append((b0, b1 + 1))
 
-    padded = np.zeros(n_frames * hop + FFT_SIZE, dtype=np.float32)
+    padded = np.zeros(n_frames * hop + fft_size, dtype=np.float32)
     padded[:len(samples)] = samples
 
     out = np.zeros((n_frames, bars), dtype=np.float32)
     smoothed = np.zeros(n_bins, dtype=np.float32)
-    boost = (tilt_db + gain_db) / 20.0                  # dB を一度だけ指数に直しておく
+    boost = (tilt_db(centers, tilt_db_oct) + gain_db) / 20.0   # dBを一度だけ指数に直す
 
     for f in range(n_frames):
-        seg = padded[f * hop: f * hop + FFT_SIZE] * win
-        mag = np.abs(np.fft.rfft(seg)).astype(np.float32) / FFT_SIZE
-        smoothed = SMOOTHING * smoothed + (1.0 - SMOOTHING) * mag
+        seg = padded[f * hop: f * hop + fft_size] * win
+        mag = np.abs(np.fft.rfft(seg)).astype(np.float32) / fft_size
+        smoothed = smoothing * smoothed + (1.0 - smoothing) * mag
         peak = np.array([smoothed[a:b].max() for a, b in spans], dtype=np.float32)
         out[f] = np.minimum(1.0, _scale(peak * (10.0 ** boost), ascale))
     return out

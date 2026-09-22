@@ -103,13 +103,19 @@ ffmpeg の `showfreqs` は使っていません。
 いまは計算が1か所（`spectrum.py`）にあり、`editor.html` の `barValues()` が
 同じ式をそのまま持っています。**片方を直したら、必ずもう片方も直してください。**
 
-| | 値 |
+解析のパラメータはエディタのスライダーで変えられ、そのまま `brand.json` に入って動画に効きます。
+
+| 設定 | 効果 |
 |---|---|
-| FFTサイズ | 2048（`AnalyserNode.fftSize`） |
-| 窓関数 | Blackman（Web Audio の仕様） |
-| 平滑化 | 0.72（`smoothingTimeConstant`） |
-| 周波数の割り当て | 20Hz〜`spectrum_max_hz` を対数で等分 |
-| 解析の標本化周波数 | 48000Hz（ブラウザの既定に合わせる） |
+| `analyser_fft_size` | 大きいほど周波数が細かく分かれ、反応は鈍くなる（512〜8192） |
+| `analyser_smoothing` | 大きいほどバーの動きが滑らか・小さいほど機敏（0〜0.95） |
+| `spectrum_min_hz` / `spectrum_max_hz` | 円周に割り当てる周波数の下端と上端 |
+| `spectrum_tilt_db_oct` | 高域を持ち上げる傾斜(dB/oct)。0で無効。低音だけ巨大になるのを防ぐ |
+| `spectrum_gain_db` | バー全体の振れ幅 |
+| `spectrum_ascale` | 振幅の圧し方 `sqrt`／`cbrt`／`log`／`lin` |
+
+窓関数は Blackman（Web Audio の仕様のため固定）、解析の標本化周波数は 48000Hz
+（ブラウザの既定に合わせてある）です。
 
 バーが最大長に達すると、そこで頭打ちになります（エディタも動画も同じ挙動）。
 張り付いている割合はエディタの再生ボタン横に「振り切れ ◯%」と出ます。
