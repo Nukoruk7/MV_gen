@@ -42,6 +42,18 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+# エディタ(editor.html)の表示と、showfreqs が描くバーの高さを合わせるための補正。
+#
+# 両者はFFTの正規化が違う（ブラウザの AnalyserNode は fftSize で割り、
+# Blackman窓を使う。showfreqs は Hann窓で別の正規化）。そのため同じ設定でも
+# showfreqs のほうがバーが伸び、エディタで「ちょうどいい」に合わせると
+# 動画では振り切れてしまっていた。
+#
+# 実測して求めた値。デモ曲とノイズ+和音の2種類で、バー高さの上位5%が
+# エディタの表示と 0.7〜1.0 倍に収まることを確認している。
+# ここを動かすと既存の brand.json の見え方が変わるので、触らないこと。
+PREVIEW_MATCH_DB = -14.0
+
 # 日本語フォント候補（先に見つかったものを使う）
 FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",   # Debian/Ubuntu (IPAGothic)
@@ -321,7 +333,8 @@ def build_filtergraph(b: Brand, duration: float, with_audio: bool = True) -> str
     #  firequalizer  … 高域ほど持ち上げる傾斜EQ。低音だけ巨大になるのを防ぐ
     #  volume        … バーの振れ幅の調整（出力音声とは別系統なので音質に影響しない）
     tilt = "firequalizer=gain='min(24\\,max(-6\\,7*log(max(f\\,25)/150)/log(2)))'"
-    analyse = f"aresample={b.spectrum_max_hz * 2},{tilt},volume={b.spectrum_gain_db}dB"
+    analyse = (f"aresample={b.spectrum_max_hz * 2},{tilt},"
+               f"volume={b.spectrum_gain_db + PREVIEW_MATCH_DB}dB")
 
     g = [
         # --- 背景レイヤー ---
