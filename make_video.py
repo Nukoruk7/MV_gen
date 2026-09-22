@@ -42,17 +42,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-# エディタ(editor.html)の表示と、showfreqs が描くバーの高さを合わせるための補正。
-#
-# 両者はFFTの正規化が違う（ブラウザの AnalyserNode は fftSize で割り、
-# Blackman窓を使う。showfreqs は Hann窓で別の正規化）。そのため同じ設定でも
-# showfreqs のほうがバーが伸び、エディタで「ちょうどいい」に合わせると
-# 動画では振り切れてしまっていた。
-#
-# 実測して求めた値。デモ曲とノイズ+和音の2種類で、バー高さの上位5%が
-# エディタの表示と 0.7〜1.0 倍に収まることを確認している。
-# ここを動かすと既存の brand.json の見え方が変わるので、触らないこと。
-PREVIEW_MATCH_DB = -14.0
+import spectrum
 
 # 日本語フォント候補（先に見つかったものを使う）
 FONT_CANDIDATES = [
@@ -328,27 +318,14 @@ def build_filtergraph(b: Brand, duration: float, with_audio: bool = True) -> str
     else:
         bg = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}"
 
-    # 解析用の前処理:
-    #  aresample     … 表示したい最高周波数の2倍にリサンプル＝目盛りを可聴域に集中させる
-    #  firequalizer  … 高域ほど持ち上げる傾斜EQ。低音だけ巨大になるのを防ぐ
-    #  volume        … バーの振れ幅の調整（出力音声とは別系統なので音質に影響しない）
-    tilt = "firequalizer=gain='min(24\\,max(-6\\,7*log(max(f\\,25)/150)/log(2)))'"
-    analyse = (f"aresample={b.spectrum_max_hz * 2},{tilt},"
-               f"volume={b.spectrum_gain_db + PREVIEW_MATCH_DB}dB")
-
     g = [
         # --- 背景レイヤー ---
         f"[0:v]{bg},setsar=1,"
         f"drawbox=x=0:y=0:w=iw:h=ih:color=black@{b.scrim_opacity}:t=fill,format=rgb24[bg]",
 
-        # --- 音声を「出力用」と「解析用」に分岐 ---
-        *(["[1:a]asplit=2[a_out][a_vis]"] if with_audio else []),
-
-        # --- 白いバーの帯を作り、マスクを乗算して色とすき間を与える ---
-        f"[{'a_vis' if with_audio else '1:a'}]{analyse},"
-        f"showfreqs=s={b.spectrum_bars}x{sh}:mode=bar:ascale={b.spectrum_ascale}:fscale=log:"
-        f"win_size=1024:win_func=hann:averaging=2:cmode=combined:colors=white|white:rate={fps},"
-        f"scale={sw}:{sh}:flags=neighbor,format=rgb24[bars]",
+        # --- バーの帯（spectrum.py が作ったものを入力4から受け取る）を
+        #     横に引き伸ばし、マスクを乗算して色とすき間を与える ---
+        f"[4:v]scale={sw}:{sh}:flags=neighbor,format=rgb24[bars]",
         "[3:v]format=rgb24[mask]",
         "[bars][mask]blend=all_mode=multiply:shortest=1,format=rgb24[strip]",
     ]
@@ -356,8 +333,8 @@ def build_filtergraph(b: Brand, duration: float, with_audio: bool = True) -> str
     if b.is_circle:
         # --- 帯を円環に貼り替える（入力4=xmap, 5=ymap）---
         g += [
-            "[4:v]format=gray16le[xmap]",
-            "[5:v]format=gray16le[ymap]",
+            "[5:v]format=gray16le[xmap]",
+            "[6:v]format=gray16le[ymap]",
             "[strip][xmap][ymap]remap=fill=black,format=rgb24[shaped]",
         ]
     else:
@@ -405,7 +382,7 @@ def build_filtergraph(b: Brand, duration: float, with_audio: bool = True) -> str
             atail.append(f"afade=t=in:st=0:d={b.fade_in}")
         if b.fade_out > 0:
             atail.append(f"afade=t=out:st={fade_out_st:.3f}:d={b.fade_out}")
-        g.append("[a_out]" + (",".join(atail) if atail else "anull") + "[aout]")
+        g.append("[1:a]" + (",".join(atail) if atail else "anull") + "[aout]")
 
     return ";".join(g)
 
@@ -432,19 +409,34 @@ def render(audio: Path, bg: Path, title: str, subtitle: str, out: Path,
     draw_text_layer(b, title, subtitle, text_png)
     draw_bar_mask(b, mask_png)
 
+    # --- バーの高さを、エディタと同じ計算で求める ---
+    print(f"[+] 音声を解析中… ({b.spectrum_bars}本 / 〜{b.spectrum_max_hz}Hz)")
+    samples = spectrum.decode_mono(ffmpeg, audio)
+    values = spectrum.bar_values(samples, spectrum.SAMPLE_RATE, b.spectrum_bars,
+                                 b.spectrum_max_hz, b.spectrum_gain_db,
+                                 b.spectrum_ascale, b.fps)
+    if preview is not None:                       # 1枚だけならその時点のものを使う
+        values = values[min(len(values) - 1, max(0, int(preview * b.fps))):][:1]
+    hit = float((values >= 0.999).mean()) * 100
+    if hit >= 1.0:
+        print(f"[!] バーの {hit:.0f}% が最大長に張り付いています。"
+              f"解析ゲイン({b.spectrum_gain_db}dB)を下げるか、バーの最大長を伸ばしてください")
+
+    sw, sh = b.strip_size
     cmd = [
         ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-stats",
         "-loop", "1", "-framerate", str(b.fps), "-i", str(bg),        # 0: 背景イラスト
-        *(["-ss", f"{preview:.3f}"] if preview is not None else []),
         "-i", str(audio),                                             # 1: 音声
         "-i", str(text_png),                                          # 2: 文字レイヤー
         "-loop", "1", "-framerate", str(b.fps), "-i", str(mask_png),  # 3: バー形状マスク
+        "-f", "rawvideo", "-pix_fmt", "gray",                         # 4: バーの帯（標準入力）
+        "-s", f"{b.spectrum_bars}x{sh}", "-r", str(b.fps), "-i", "pipe:0",
     ]
     if b.is_circle:
         write_polar_maps(b, xmap_pgm, ymap_pgm)
         layers += [xmap_pgm, ymap_pgm]
-        cmd += ["-loop", "1", "-framerate", str(b.fps), "-i", str(xmap_pgm),   # 4: xmap
-                "-loop", "1", "-framerate", str(b.fps), "-i", str(ymap_pgm)]   # 5: ymap
+        cmd += ["-loop", "1", "-framerate", str(b.fps), "-i", str(xmap_pgm),   # 5: xmap
+                "-loop", "1", "-framerate", str(b.fps), "-i", str(ymap_pgm)]   # 6: ymap
     cmd += ["-filter_complex", build_filtergraph(b, dur, with_audio=preview is None),
             "-map", "[vout]"]
     if preview is not None:
@@ -465,7 +457,16 @@ def render(audio: Path, bg: Path, title: str, subtitle: str, out: Path,
         print(f"[preview] {title} / {preview:.1f}s の1フレーム -> {out}")
     else:
         print(f"[render] {title} / {dur:.1f}s ({b.spectrum_shape}) -> {out}")
-    subprocess.run(cmd, check=True)
+
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    try:
+        for frame in spectrum.strip_frames(values, sh):
+            proc.stdin.write(frame)
+        proc.stdin.close()
+    except BrokenPipeError:                       # ffmpeg 側が先に終わった/中止された
+        pass
+    if proc.wait() != 0:
+        raise subprocess.CalledProcessError(proc.returncode, cmd)
     if not keep_layers:
         for f in layers:
             f.unlink(missing_ok=True)

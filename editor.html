@@ -75,6 +75,7 @@
         <label class="file">曲を開く<input type="file" id="audioFile" accept="audio/*"></label>
         <button id="play">再生</button>
         <span class="status" id="status">デモ音源</span>
+        <span class="status" id="clip"></span>
       </div>
       <p class="note">
         プレビューは Canvas による近似です（ffmpeg の FFT とは計算が異なります）。円の大きさ・本数・濃さを決めるには十分ですが、
@@ -283,6 +284,16 @@ $("play").addEventListener("click", async () => {
 });
 
 // ---- バーの高さ -------------------------------------------------------------
+/* 振幅の圧し方。spectrum.py の _scale() と同じ式にしておくこと */
+function ascale(x){
+  const mode = state.spectrum_ascale;
+  if (mode === "lin") return x;
+  if (mode === "cbrt") return Math.cbrt(x);
+  if (mode === "log") return Math.min(1, Math.max(0, 1 + Math.log10(Math.max(x, 1e-12))/6));
+  return Math.sqrt(x);
+}
+
+/* バーの高さ。動画側は spectrum.py が同じ計算をしている（片方を直したら両方直す） */
 function barValues(t){
   const N = state.spectrum_bars, out = new Float32Array(N);
   const fmin = 20, fmax = state.spectrum_max_hz;
@@ -297,7 +308,7 @@ function barValues(t){
       for (let b=b0;b<=b1;b++) if (freqData[b] > db) db = freqData[b];
       const fc = Math.sqrt(f0*f1);
       db += Math.min(24, Math.max(-6, 7*Math.log2(fc/150))) + state.spectrum_gain_db;
-      out[i] = Math.min(1, Math.sqrt(Math.max(0, Math.pow(10, db/20))));
+      out[i] = Math.min(1, ascale(Math.max(0, Math.pow(10, db/20))));
     }
   } else {
     for (let i=0;i<N;i++){                      // 音を鳴らしていないときの見本の形
@@ -368,6 +379,22 @@ function drawText(W, H){
   ctx.restore();
 }
 
+/* 最大長に張り付いているバーの割合を出す。ここが大きいと、
+   動画でもバーが同じだけ振り切れる（解析ゲインを下げるか最大長を伸ばす） */
+let clipHist = [], clipShown = -1;
+function reportClipping(vals){
+  let hit = 0;
+  for (const v of vals) if (v >= 0.999) hit++;
+  clipHist.push(hit / vals.length);
+  if (clipHist.length > 30) clipHist.shift();
+  const pct = Math.round(clipHist.reduce((a, b) => a + b, 0) / clipHist.length * 100);
+  if (pct === clipShown) return;
+  clipShown = pct;
+  const el = document.getElementById("clip");
+  el.textContent = pct >= 1 ? `振り切れ ${pct}%` : "";
+  el.style.color = pct >= 15 ? "var(--badge)" : "var(--muted)";
+}
+
 function frame(ms){
   const playing = !!(audioEl && !audioEl.paused);
   const t = (reduceMotion && !playing) ? 1.1 : ms/1000;   // 動きを抑える設定では静止画にする
@@ -394,6 +421,7 @@ function frame(ms){
   }
 
   const vals = barValues(t);
+  reportClipping(vals);
   ctx.save();
   ctx.globalAlpha = state.spectrum_opacity;
   ctx.fillStyle = "#ffffff";
