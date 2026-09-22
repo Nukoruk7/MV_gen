@@ -110,6 +110,12 @@
         <input type="range" id="scrim_opacity" min="0" max="0.8" step="0.02"></div>
 
       <h2>解析（動画と共通）</h2>
+      <div class="ctl"><label for="fps">フレームレート <span class="val" data-for="fps"></span></label>
+        <select id="fps">
+          <option value="24">24 fps（映画風）</option>
+          <option value="30">30 fps</option>
+          <option value="60">60 fps（なめらか・既定）</option>
+        </select></div>
       <div class="ctl"><label for="analyser_fft_size">FFTサイズ <span class="val" data-for="analyser_fft_size"></span></label>
         <select id="analyser_fft_size">
           <option value="512">512（反応が速い・粗い）</option>
@@ -153,10 +159,9 @@
 
 <script>
 const DEFAULTS = {
-  width:1920, height:1080, fps:30, crf:18, preset:"medium", audio_bitrate:"320k",
+  width:1920, height:1080, fps:60, crf:18, preset:"medium", audio_bitrate:"320k",
   channel_name:"♪ Kotaro Sound",
   subscribe_text:"チャンネル登録・高評価よろしくお願いします！",
-  subscribe_badge:"登録",
   spectrum_shape:"circle", spectrum_colors:["#ffffff","#ffffff"],
   spectrum_opacity:0.55, spectrum_bars:60, spectrum_gap_ratio:0.30,
   spectrum_gain_db:16, spectrum_ascale:"sqrt",
@@ -165,15 +170,13 @@ const DEFAULTS = {
   circle_inner_ratio:0.13, circle_bar_ratio:0.075, circle_mirror:false, circle_ring_alpha:46,
   bar_width_ratio:0.76, bar_height_ratio:0.12,
   title_position:"corner", scrim_opacity:0.42, text_opacity:1,
-  op_enabled:true, op_duration:2.4, op_square_ratio:0.16, op_gap_ratio:0.14,
-  op_line_width:3, op_corner_inset:0.055, op_color:"#ffffff",
-  title_color:"#ffffff", subtitle_color:"#d7dbe8", accent_color:"#ff4d4d",
+  title_color:"#ffffff", subtitle_color:"#d7dbe8",
   font_path:null, motion:"drift", fade_in:1.0, fade_out:2.0
 };
 const TEXT_ONLY = { title:"名前", subtitle:"Music by AI × Kotaro" };
 // プレビューだけで使う値（brand.json には出さない）
 const LOCAL_ONLY = { preview_volume: 0.8 };
-const INTS = ["spectrum_bars","circle_ring_alpha","spectrum_min_hz","spectrum_max_hz",
+const INTS = ["fps","spectrum_bars","circle_ring_alpha","spectrum_min_hz","spectrum_max_hz",
               "spectrum_gain_db","spectrum_glow","analyser_fft_size"];
 const RANGES = ["circle_inner_ratio","circle_bar_ratio","spectrum_bars","spectrum_gap_ratio",
                 "circle_ring_alpha","spectrum_opacity","spectrum_glow","spectrum_gain_db",
@@ -193,6 +196,7 @@ function brandJSON(){
 }
 function syncToUI(){
   for (const k of RANGES) $(k).value = state[k];
+  $("fps").value = state.fps;
   $("analyser_fft_size").value = state.analyser_fft_size;
   for (const k of TEXTS) $(k).value = state[k] ?? "";
   $("circle_mirror").checked = !!state.circle_mirror;
@@ -208,6 +212,9 @@ for (const k of RANGES) $(k).addEventListener("input", e => {
   syncToUI();
   applyAnalyser();
   if (audioEl) audioEl.volume = state.preview_volume;
+});
+$("fps").addEventListener("change", e => {
+  state.fps = parseInt(e.target.value,10); syncToUI();
 });
 $("analyser_fft_size").addEventListener("change", e => {
   state.analyser_fft_size = parseInt(e.target.value,10); syncToUI(); applyAnalyser();
@@ -401,8 +408,8 @@ function backdrop(){
   return bgLayer;
 }
 
-const TEXT_KEYS = ["title","subtitle","channel_name","subscribe_text","subscribe_badge",
-                   "title_position","text_opacity","title_color","subtitle_color","accent_color"];
+const TEXT_KEYS = ["title","subtitle","channel_name","subscribe_text",
+                   "title_position","text_opacity","title_color","subtitle_color"];
 function textPlate(){
   const key = TEXT_KEYS.map(k => state[k]).join("\u0000");
   if (key !== txKey){
@@ -421,13 +428,6 @@ function sector(ctx, cx, cy, r0, r1, a0, a1){
   ctx.arc(cx, cy, r1, t1, t0, true);
   ctx.closePath();
   ctx.fill();
-}
-function pill(ctx, x, y, w, h, r){
-  if (ctx.roundRect){ ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill(); return; }
-  ctx.beginPath();
-  ctx.arc(x+r, y+r, r, Math.PI/2, Math.PI*1.5);
-  ctx.arc(x+w-r, y+r, r, Math.PI*1.5, Math.PI/2);
-  ctx.closePath(); ctx.fill();
 }
 function drawText(ctx, W, H){
   const u = H/1080, m = 52*u;
@@ -463,16 +463,6 @@ function drawText(ctx, W, H){
   ctx.textAlign = "right"; ctx.fillStyle = "#f2f4fa";
   ctx.font = `${Math.round(25*u)}px sans-serif`;
   ctx.fillText(state.subscribe_text, W - m, H - m);
-  if (state.subscribe_badge){              // 空にすると赤いバッジは出ない
-    const tw = ctx.measureText(state.subscribe_text).width;
-    ctx.font = `${Math.round(23*u)}px sans-serif`;
-    const bw = ctx.measureText(state.subscribe_badge).width + 36*u, bh = 38*u;
-    const bx = W - m - tw - 14*u - bw, by = H - m - bh + 6*u;
-    ctx.fillStyle = state.accent_color;
-    pill(ctx, bx, by, bw, bh, bh/2);
-    ctx.fillStyle = "#ffffff"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    ctx.fillText(state.subscribe_badge, bx + bw/2, by + bh/2);
-  }
   ctx.restore();
 }
 
@@ -483,7 +473,7 @@ function reportClipping(vals){
   let hit = 0;
   for (const v of vals) if (v >= 0.999) hit++;
   clipHist.push(hit / vals.length);
-  if (clipHist.length > 30) clipHist.shift();
+  if (clipHist.length > state.fps) clipHist.shift();
   const pct = Math.round(clipHist.reduce((a, b) => a + b, 0) / clipHist.length * 100);
   if (pct === clipShown) return;
   clipShown = pct;
@@ -495,7 +485,9 @@ function reportClipping(vals){
 let lastDraw = 0;
 function frame(ms){
   requestAnimationFrame(frame);
-  if (ms - lastDraw < 31) return;          // 30fpsで十分（書き出す動画も30fps）
+  // 書き出す動画と同じ回数だけ描く。平滑化はフレームごとに掛かるので、
+  // ここの回数がずれるとプレビューと動画で見え方まで変わってしまう。
+  if (ms - lastDraw < 1000/state.fps - 4) return;
   lastDraw = ms;
   const playing = !!(audioEl && !audioEl.paused);
   const t = (reduceMotion && !playing) ? 1.1 : ms/1000;   // 動きを抑える設定では静止画にする

@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import math
 import re
 import shutil
@@ -43,7 +42,6 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-import op
 import spectrum
 
 # 日本語フォント候補（先に見つかったものを使う）
@@ -68,14 +66,13 @@ class Brand:
     # 出力
     width: int = 1920
     height: int = 1080
-    fps: int = 30
+    fps: int = 60
     crf: int = 18
     preset: str = "medium"
     audio_bitrate: str = "320k"
     # 固定テキスト
     channel_name: str = "♪ My Channel"
     subscribe_text: str = "チャンネル登録・高評価よろしくお願いします！"
-    subscribe_badge: str = "登録"
     # スペクトラム共通
     spectrum_shape: str = "circle"     # "circle" / "bar"
     spectrum_colors: list[str] = field(default_factory=lambda: ["#ffffff", "#ffffff"])
@@ -101,18 +98,9 @@ class Brand:
     # その他の見た目
     title_position: str = "corner"     # "corner"=左上に小さく / "center"=画面中央に大きく
     text_opacity: float = 1.0          # 画面に乗る文字全体の濃さ（0〜1）
-    # 冒頭の演出（OP）
-    op_enabled: bool = True
-    op_duration: float = 2.4           # OP全体の長さ（秒）
-    op_square_ratio: float = 0.16      # 画面高に対する正方形の一辺
-    op_gap_ratio: float = 0.14         # 一辺に対する、中点に入れる隙間
-    op_line_width: int = 3             # 線の太さ（1080p基準）
-    op_corner_inset: float = 0.035     # パーツが収まる四隅の余白（小さいほど外側）
-    op_color: str = "#ffffff"
     scrim_opacity: float = 0.42        # 背景に重ねる黒幕の濃さ（文字を読みやすく）
     title_color: str = "#ffffff"
     subtitle_color: str = "#d7dbe8"
-    accent_color: str = "#ff4d4d"
     font_path: str | None = None
     motion: str = "drift"              # "drift"=背景をゆっくり動かす / "none"
     fade_in: float = 1.0
@@ -203,8 +191,7 @@ def draw_text_layer(b: Brand, title: str, subtitle: str, dest: Path) -> Path:
             f = b.font(size)
         return f
 
-    # 四隅の枠を出すときは、その内側に収まる余白にする
-    margin = int(max(52 * unit, (b.op_corner_inset * H if b.op_enabled else 0) + 24 * unit))
+    margin = int(52 * unit)
 
     # --- 円周の細い線（バーの根元を締める）---
     if b.is_circle and b.circle_ring_alpha > 0:
@@ -246,22 +233,10 @@ def draw_text_layer(b: Brand, title: str, subtitle: str, dest: Path) -> Path:
     shadowed((margin, H - margin), b.channel_name, b.font(int(30 * unit)),
              "#ffffff", anchor="ls", blur=6)
 
-    # --- 右下：登録バッジ + 促進テキスト ---
-    font_note = b.font(int(25 * unit))
-    note_w = text_w(b.subscribe_text, font_note)
-    base_y, x_right = H - margin, W - margin
+    # --- 右下：登録を促す文言（バッジは出さない） ---
     if b.subscribe_text:
-        shadowed((x_right, base_y), b.subscribe_text, font_note, "#f2f4fa", anchor="rs", blur=6)
-    if b.subscribe_badge:                      # 空にすると赤いバッジは出ない
-        font_badge = b.font(int(23 * unit))
-        badge_h = int(38 * unit)
-        badge_w = text_w(b.subscribe_badge, font_badge) + int(18 * unit) * 2
-        bx1 = x_right - note_w - int(14 * unit)
-        by1 = base_y - badge_h + int(6 * unit)
-        d.rounded_rectangle([bx1 - badge_w, by1, bx1, by1 + badge_h],
-                            radius=int(badge_h / 2), fill=b.accent_color)
-        d.text((bx1 - badge_w / 2, by1 + badge_h / 2), b.subscribe_badge,
-               font=font_badge, fill="#ffffff", anchor="mm")
+        shadowed((W - margin, H - margin), b.subscribe_text, b.font(int(25 * unit)),
+                 "#f2f4fa", anchor="rs", blur=6)
 
     if b.text_opacity < 1.0:                   # 文字全体の濃さ
         k = max(0.0, min(1.0, b.text_opacity))
@@ -344,8 +319,7 @@ def write_polar_maps(b: Brand, xmap: Path, ymap: Path) -> None:
 
 
 # ============================================================ 4) フィルタグラフ
-def build_filtergraph(b: Brand, duration: float, with_audio: bool = True,
-                     op_input: int | None = None) -> str:
+def build_filtergraph(b: Brand, duration: float, with_audio: bool = True) -> str:
     """with_audio=False のときは音声出力を作らない（--preview で1枚だけ書き出すとき用）。"""
     W, H, fps = b.width, b.height, b.fps
     sw, sh = b.strip_size
@@ -404,16 +378,9 @@ def build_filtergraph(b: Brand, duration: float, with_audio: bool = True,
         f"[spec]format=rgba,colorchannelmixer=aa=0:ar={k:.4f}:ag={k:.4f}:ab={k:.4f}[spec_a]",
         "[bg][spec_a]overlay=0:0:format=rgb:shortest=1[v_spec]",
 
-        # --- 文字レイヤーを重ねる（OPがある間は、OP側が文字を描く）---
-        "[v_spec][2:v]overlay=0:0:format=rgb:eof_action=repeat"
-        + (f":enable='gte(t,{b.op_duration})'" if op_input is not None else "") + "[v_txt]",
+        # --- 文字レイヤーを重ねる ---
+        "[v_spec][2:v]overlay=0:0:format=rgb:eof_action=repeat[v_txt]",
     ]
-
-    # --- 冒頭の演出をいちばん上に重ねる（終わったら素通し）---
-    last = "v_txt"
-    if op_input is not None:
-        g.append(f"[v_txt][{op_input}:v]overlay=0:0:format=rgb:eof_action=pass[v_op]")
-        last = "v_op"
 
     # --- 前後フェード（--preview のときは1枚だけなので掛けない）---
     vtail = []
@@ -422,7 +389,7 @@ def build_filtergraph(b: Brand, duration: float, with_audio: bool = True,
     if b.fade_out > 0:
         vtail.append(f"fade=t=out:st={fade_out_st:.3f}:d={b.fade_out}")
     vtail.append("format=yuv420p" if with_audio else "format=rgb24")
-    g.append(f"[{last}]" + ",".join(vtail) + "[vout]")
+    g.append("[v_txt]" + ",".join(vtail) + "[vout]")
 
     if with_audio:
         atail = []
@@ -455,17 +422,10 @@ def render(audio: Path, bg: Path, title: str, subtitle: str, out: Path,
     layers = [text_png, mask_png]
 
     bg_png = out.with_suffix(".bg.png")
-    static_png = out.with_suffix(".static.png")
-    layers += [bg_png, static_png]
+    layers.append(bg_png)
     prepare_background(b, bg, bg_png)
-    draw_text_layer(b, title, subtitle, text_png)   # 文字だけ（OPの演出で使う）
+    draw_text_layer(b, title, subtitle, text_png)
     draw_bar_mask(b, mask_png)
-
-    # 通常表示は「文字＋四隅の枠」。枠はOPのあとも最後まで残る
-    plate = Image.open(text_png).convert("RGBA")
-    if b.op_enabled:
-        plate.alpha_composite(op.corner_frame(b))
-    plate.save(static_png, compress_level=1)
 
     # --- バーの高さを、エディタと同じ計算で求める ---
     print(f"[+] 音声を解析中… ({b.spectrum_bars}本 / {b.spectrum_min_hz}〜{b.spectrum_max_hz}Hz"
@@ -489,30 +449,18 @@ def render(audio: Path, bg: Path, title: str, subtitle: str, out: Path,
         ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-stats",
         "-loop", "1", "-framerate", str(b.fps), "-i", str(bg_png),    # 0: 背景（整形済み）
         "-i", str(audio),                                             # 1: 音声
-        "-i", str(static_png),                                        # 2: 文字＋四隅の枠
+        "-i", str(text_png),                                          # 2: 文字レイヤー
         "-loop", "1", "-framerate", str(b.fps), "-i", str(mask_png),  # 3: バー形状マスク
         "-f", "rawvideo", "-pix_fmt", "gray",                         # 4: バーの帯（標準入力）
         "-s", f"{b.spectrum_bars}x{sh}", "-r", str(b.fps), "-i", "pipe:0",
     ]
-    next_input = 5
     if b.is_circle:
         write_polar_maps(b, xmap_pgm, ymap_pgm)
         layers += [xmap_pgm, ymap_pgm]
         cmd += ["-loop", "1", "-framerate", str(b.fps), "-i", str(xmap_pgm),   # 5: xmap
                 "-loop", "1", "-framerate", str(b.fps), "-i", str(ymap_pgm)]   # 6: ymap
-        next_input = 7
 
-    # --- 冒頭の演出。フレームを一度PNGに書き出して連番で読ませる ---
-    op_input, op_dir = None, out.parent / (out.stem + ".op")
-    if b.op_enabled and preview is None:
-        n = op.render_frames(b, text_png, op_dir)
-        print(f"[+] 冒頭の演出を作成しました（{b.op_duration}秒 / {n}枚）")
-        cmd += ["-framerate", str(b.fps), "-i", str(op_dir / "op_%04d.png")]
-        op_input = next_input
-        b.fade_in = 0.0                      # OP自体が黒から始まるので二重にかけない
-
-    cmd += ["-filter_complex",
-            build_filtergraph(b, dur, with_audio=preview is None, op_input=op_input),
+    cmd += ["-filter_complex", build_filtergraph(b, dur, with_audio=preview is None),
             "-map", "[vout]"]
     if preview is not None:
         cmd += ["-frames:v", "1", str(out)]
@@ -545,7 +493,6 @@ def render(audio: Path, bg: Path, title: str, subtitle: str, out: Path,
     if not keep_layers:
         for f in layers:
             f.unlink(missing_ok=True)
-        shutil.rmtree(op_dir, ignore_errors=True)
     print(f"[done] {out} ({out.stat().st_size / 1e6:.1f} MB)")
     return out
 

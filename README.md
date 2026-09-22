@@ -66,7 +66,7 @@ python3 make_video.py --audio assets/song.wav --bg assets/art.png \
      │     バーの帯(spectrum.pyが計算) → マスク乗算 → 発光 → remap(円環化)
      │     → 明るさをそのまま不透明度に変換
      └─ overlay ← 文字レイヤー
-          └─ OPを重ねる → フェードイン/アウト → H.264 + AAC
+          └─ フェードイン/アウト → H.264 + AAC
    ```
 
 ### 円形スペクトラムの作り方

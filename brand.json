@@ -1,13 +1,12 @@
 {
   "width": 1920,
   "height": 1080,
-  "fps": 30,
+  "fps": 60,
   "crf": 18,
   "preset": "medium",
   "audio_bitrate": "320k",
   "channel_name": "♪ Sound",
   "subscribe_text": "Please subscribe my channel!",
-  "subscribe_badge": "",
   "spectrum_shape": "circle",
   "spectrum_colors": [
     "#ffffff",
@@ -34,17 +33,9 @@
   "scrim_opacity": 0.38,
   "title_color": "#ffffff",
   "subtitle_color": "#d7dbe8",
-  "accent_color": "#ff4d4d",
   "font_path": null,
   "motion": "drift",
   "fade_in": 1,
   "fade_out": 2,
-  "text_opacity": 1.0,
-  "op_enabled": true,
-  "op_duration": 2.4,
-  "op_square_ratio": 0.16,
-  "op_gap_ratio": 0.14,
-  "op_line_width": 3,
-  "op_corner_inset": 0.035,
-  "op_color": "#ffffff"
+  "text_opacity": 1.0
 }
