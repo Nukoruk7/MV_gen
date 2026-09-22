@@ -20,8 +20,10 @@ make_thumbnail.py -- 背景イラストの右下に曲名を乗せたサムネ�
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +33,13 @@ from make_video import Brand
 
 # YouTube のサムネイル上限（これを超えるとアップロードを受け付けない）
 MAX_BYTES = 2 * 1024 * 1024
+
+# 曲ごとの上書きを入れておくファイル。無ければ曲名と brand.json をそのまま使う。
+SPEC_NAME = "thumb.json"
+
+# サムネ画面から変えられる見た目の項目（brand.json の同名の値を上書きする）
+LOOK_KEYS = ("thumb_scrim", "thumb_title_scale", "thumb_title_width",
+             "thumb_title_lines", "thumb_rule")
 
 # 行頭に置きたくない文字（簡易的な禁則処理）
 NO_LINE_START = "、。，．,.!?！？」』）］｝〉》”’:;・ー"
@@ -121,7 +130,8 @@ def _fix_line_start(lines: list[str]) -> list[str]:
     return [ln for ln in lines if ln != "" or len(lines) == 1]
 
 
-def render(b: Brand, bg: Path, title: str, subtitle: str, dest: Path) -> Path:
+def compose(b: Brand, bg: Path, title: str, subtitle: str) -> Image.Image:
+    """サムネイル画像を組み立てる（保存はしない）。"""
     W, H = b.thumb_width, b.thumb_height
     unit = H / 720                      # 720pを基準にしたスケール係数
 
@@ -138,17 +148,19 @@ def render(b: Brand, bg: Path, title: str, subtitle: str, dest: Path) -> Path:
     # --- 曲名の大きさを決める -------------------------------------------------
     # 指定行数と横幅に収まる中でいちばん大きいサイズ。一覧では縮小されて表示
     # されるので、収まるなら大きいほうがよい。長い曲名ほど自動で小さくなる。
+    # 自分で改行を入れたぶんは、自動の上限より優先して必ず残す。
+    max_lines = max(b.thumb_title_lines, len(title.splitlines()))
     size = int(118 * unit * b.thumb_title_scale)
     while size > int(30 * unit):
         font_title = b.font(size)
         lines = wrap(title, font_title, limit, measure)
-        if (len(lines) <= b.thumb_title_lines
+        if (len(lines) <= max_lines
                 and max((measure(x, font_title) for x in lines), default=0) <= limit):
             break
         size -= 3
     else:
         font_title = b.font(size)
-        lines = wrap(title, font_title, limit, measure)[:b.thumb_title_lines]
+        lines = wrap(title, font_title, limit, measure)[:max_lines]
 
     font_sub = b.font(int(max(20 * unit, size * 0.30)))
     font_ch = b.font(int(max(18 * unit, size * 0.24)))
@@ -165,7 +177,7 @@ def render(b: Brand, bg: Path, title: str, subtitle: str, dest: Path) -> Path:
         y -= int(font_sub.size * 1.5)
 
     rule = None
-    if subtitle or b.channel_name:
+    if b.thumb_rule and (subtitle or b.channel_name):
         # 曲名とクレジットのあいだの細い横線。縦線にすると曲名のあとの
         # カーソルのように見えてしまう。
         rule_h = max(2, int(4 * unit))
@@ -198,30 +210,105 @@ def render(b: Brand, bg: Path, title: str, subtitle: str, dest: Path) -> Path:
     for text, font, ty, color, blur in plan:
         shadowed((right, ty), text, font, color, blur)
 
+    return im.convert("RGB")
+
+
+def render(b: Brand, bg: Path, title: str, subtitle: str, dest: Path) -> Path:
+    """組み立てて PNG で保存する。戻り値は実際に書いたファイル。"""
+    im = compose(b, bg, title, subtitle)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    im.convert("RGB").save(dest, optimize=True)
+    # optimize=True は 0.5 秒かかって 7% しか縮まない。2MB の枠には十分
+    # 収まるので、既定の圧縮のままにしておく。
+    im.save(dest)
     if dest.stat().st_size > MAX_BYTES:
         # YouTube の 2MB 制限に収まらないときだけ JPEG に落とす
         jpg = dest.with_suffix(".jpg")
-        im.convert("RGB").save(jpg, quality=90, optimize=True, progressive=True)
+        im.save(jpg, quality=90, optimize=True, progressive=True)
         dest.unlink()
         return jpg
     return dest
 
 
+# ============================================================ 曲ごとの上書き
+def load_spec(track_dir: Path) -> dict:
+    """その曲の thumb.json（サムネ画面で編集した内容）。無ければ空。"""
+    p = track_dir / SPEC_NAME
+    if not p.exists():
+        return {}
+    try:
+        got = json.loads(p.read_text(encoding="utf-8"))
+        return got if isinstance(got, dict) else {}
+    except (ValueError, OSError):
+        return {}
+
+
+def save_spec(track_dir: Path, spec: dict) -> dict:
+    """編集した内容を保存する。知らないキーは捨てる。"""
+    keep = {}
+    for k in ("title", "subtitle", "channel"):
+        if k in spec:
+            keep[k] = str(spec[k] or "")
+    for k in LOOK_KEYS:
+        if k in spec and spec[k] is not None:
+            keep[k] = bool(spec[k]) if k == "thumb_rule" else (
+                int(spec[k]) if k == "thumb_title_lines" else float(spec[k]))
+    track_dir.mkdir(parents=True, exist_ok=True)
+    (track_dir / SPEC_NAME).write_text(
+        json.dumps(keep, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return keep
+
+
+def clear_spec(track_dir: Path) -> None:
+    (track_dir / SPEC_NAME).unlink(missing_ok=True)
+
+
+def defaults_for(track_dir: Path, brand: Path | None = None) -> dict:
+    """上書きが無いときに使われる文字。画面の淡い例示に出す。"""
+    b = Brand.load(brand or _brand_for(track_dir))
+    rec = _meta(track_dir)
+    return {"title": rec.get("title") or track_dir.name,
+            "subtitle": rec.get("subtitle") or "",
+            "channel": b.channel_name or ""}
+
+
+def resolve(track_dir: Path, spec: dict | None = None,
+            brand: Path | None = None) -> tuple[Brand, str, str]:
+    """brand.json に曲ごとの上書きを重ねて、実際に描く内容を決める。
+
+    文字は「大きい文字」だけ、空なら曲名に戻す。サムネイルに曲名が無いのは
+    ふつう意図ではないため。小さい文字と下の文字は、空ならそのまま出さない。
+    """
+    spec = load_spec(track_dir) if spec is None else spec
+    b = Brand.load(brand or _brand_for(track_dir))
+    look = {k: spec[k] for k in LOOK_KEYS if k in spec and spec[k] is not None}
+    if "channel" in spec:
+        look["channel_name"] = str(spec["channel"])
+    b = replace(b, **look)
+    rec = _meta(track_dir)
+    title = (spec.get("title") or "").strip() or rec.get("title") or track_dir.name
+    subtitle = spec["subtitle"] if "subtitle" in spec else (rec.get("subtitle") or "")
+    return b, title, subtitle
+
+
+def _meta(track_dir: Path) -> dict:
+    p = track_dir / "track.json"
+    if not p.exists():
+        return {}
+    try:
+        got = json.loads(p.read_text(encoding="utf-8"))
+        return got if isinstance(got, dict) else {}
+    except (ValueError, OSError):
+        return {}
+
+
 # ============================================================ まとめて作る
 def for_track(track_dir: Path, brand: Path | None = None) -> Path | None:
     """media/<slug>/ の素材からサムネイルを作って同じ場所に置く。"""
-    import json
-
     cover = track_dir / "cover.png"
-    meta = track_dir / "track.json"
-    if not cover.exists() or not meta.exists():
+    if not cover.exists() or not (track_dir / "track.json").exists():
         return None
-    rec = json.loads(meta.read_text(encoding="utf-8"))
-    b = Brand.load(brand or _brand_for(track_dir))
-    return render(b, cover, rec.get("title") or track_dir.name,
-                  rec.get("subtitle") or "", track_dir / "thumbnail.png")
+    b, title, subtitle = resolve(track_dir, brand=brand)
+    return render(b, cover, title, subtitle, track_dir / "thumbnail.png")
 
 
 def _brand_for(track_dir: Path) -> Path:

@@ -108,6 +108,7 @@ class Brand:
     thumb_title_scale: float = 1.0     # 曲名の大きさの倍率
     thumb_title_width: float = 0.72    # 曲名を入れてよい横幅（画面幅に対する割合）
     thumb_title_lines: int = 2         # 曲名の最大行数。超えると自動で小さくなる
+    thumb_rule: bool = True            # 曲名とクレジットのあいだの区切り線
     font_path: str | None = None
     motion: str = "drift"              # "drift"=背景をゆっくり動かす / "none"
     fade_in: float = 1.0

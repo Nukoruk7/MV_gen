@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+import dataclasses
+import io
 import os
 import shutil
 import subprocess
@@ -22,7 +24,8 @@ load_dotenv(ROOT / ".env")
 sys.path.insert(0, str(ROOT))                    # make_video.py を読み込めるようにする
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile  # noqa: E402
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse  # noqa: E402
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,  # noqa: E402
+                               RedirectResponse, Response)
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from starlette.exceptions import HTTPException as StarletteHTTPException  # noqa: E402
 
@@ -246,6 +249,62 @@ def api_brand_default(payload: dict):
 
 
 # ================================================================ サムネイル
+@app.get("/api/tracks/{slug}/thumbnail")
+def api_thumb_get(slug: str):
+    """サムネ画面の初期表示。上書きと、上書きが無いときの文字を返す。"""
+    need(slug)
+    d = store.track_dir(slug)
+    b = make_video.Brand.load(store.brand_for(slug))
+    return {
+        "spec": make_thumbnail.load_spec(d),
+        "defaults": make_thumbnail.defaults_for(d, store.brand_for(slug)),
+        "look": {k: getattr(b, k) for k in make_thumbnail.LOOK_KEYS},
+        "file": (t.name if (t := thumbnail_path(slug)) else None),
+    }
+
+
+@app.post("/api/tracks/{slug}/thumbnail")
+def api_thumb_save(slug: str, payload: dict):
+    rec = need(slug)
+    if not rec["has_cover"]:
+        raise bad("先にカバー画像を用意してください")
+    d = store.track_dir(slug)
+    make_thumbnail.save_spec(d, payload)
+    name = refresh_thumbnail(slug)
+    if not name:
+        raise bad("サムネイルを作れませんでした")
+    return {"ok": True, "file": name}
+
+
+@app.delete("/api/tracks/{slug}/thumbnail")
+def api_thumb_reset(slug: str):
+    """曲ごとの上書きを捨てて、曲名と brand.json の既定に戻す。"""
+    need(slug)
+    make_thumbnail.clear_spec(store.track_dir(slug))
+    refresh_thumbnail(slug)
+    return {"ok": True}
+
+
+@app.post("/api/tracks/{slug}/thumbnail/preview")
+def api_thumb_preview(slug: str, payload: dict):
+    """編集中の見た目を返す。保存はしない。
+
+    打つたびに呼ばれるので、半分の大きさの JPEG にして速くしている
+    （比率で組み立てているので、縮めても見え方は変わらない）。
+    """
+    rec = need(slug)
+    if not rec["has_cover"]:
+        raise bad("先にカバー画像を用意してください")
+    d = store.track_dir(slug)
+    b, title, subtitle = make_thumbnail.resolve(d, payload, store.brand_for(slug))
+    b = dataclasses.replace(b, thumb_width=b.thumb_width // 2, thumb_height=b.thumb_height // 2)
+    im = make_thumbnail.compose(b, d / "cover.png", title, subtitle)
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=82)
+    return Response(buf.getvalue(), media_type="image/jpeg",
+                    headers={"Cache-Control": "no-store"})
+
+
 @app.post("/api/generate/thumbnail")
 def api_generate_thumbnail(payload: dict):
     rec = need(payload.get("slug", ""))

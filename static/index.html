@@ -196,6 +196,11 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--signal)
 /* ---- prompts tab ---- */
 .two-col{display:grid; grid-template-columns:1fr 1fr; gap:20px; align-items:start}
 @media (max-width:820px){.two-col{grid-template-columns:1fr}}
+/* サムネ画面。できあがりを大きく見せたいので左を広く取り、
+   右の調整を送っても見えたままになるよう貼り付けておく */
+#th-main{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}
+#th-main>div:first-child{position:sticky; top:20px}
+@media (max-width:820px){#th-main{grid-template-columns:1fr} #th-main>div:first-child{position:static}}
 .preset{border:1px solid var(--line); border-radius:14px; background:var(--panel); padding:14px 16px; margin-bottom:12px}
 .preset h4{margin:0 0 3px; font-size:14px; font-weight:600}
 .preset .pp{font-size:12.5px; color:var(--dim); margin:4px 0 8px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden}
@@ -252,6 +257,7 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--signal)
     <button data-v="studio" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg><span>スタジオ</span></button>
     <button data-v="library"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6"/></svg><span>ライブラリ</span></button>
     <button data-v="editor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="9" stroke-dasharray="2 3.2"/></svg><span>動画エディタ</span></button>
+    <button data-v="thumb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 15h6"/><path d="M15 11h3"/></svg><span>サムネ</span></button>
     <button data-v="prompts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9h14M5 15h14M10 4L8 20M16 4l-2 16"/></svg><span>プロンプト</span></button>
     <button data-v="account"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.4"/><path d="M4.8 20c1.6-4.2 5-6.4 7.2-6.4s5.6 2.2 7.2 6.4"/></svg><span>アカウント</span></button>
   </nav>
@@ -330,6 +336,60 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--signal)
   <!-- ============ VIDEO EDITOR ============ -->
   <section class="view" id="v-editor">
     <iframe id="editor-frame" title="動画エディタ"></iframe>
+  </section>
+
+  <!-- ============ THUMBNAIL ============ -->
+  <section class="view" id="v-thumb">
+    <div class="section-head"><div class="eyebrow">thumbnail · サムネイルの文字</div>
+      <select id="th-slug" style="max-width:320px"></select></div>
+    <div id="th-none" class="empty" hidden>
+      <h3>カバー画像のある曲がありません</h3>
+      <div>ライブラリで画像をアップロードすると、ここで文字を編集できます。</div></div>
+    <div class="two-col" id="th-main" hidden>
+      <div>
+        <div class="card"><div class="card-h"><div class="step">▦</div>
+          <div><h2>できあがり</h2><p>YouTube に出るサムネイルです。打つそばから反映されます</p></div>
+          <span class="pill" id="th-state" style="margin-left:auto">—</span></div>
+          <div class="card-b"><img id="th-prev" alt="サムネイルのプレビュー"
+               style="width:100%;aspect-ratio:16/9;display:block;border-radius:10px;background:var(--line)"></div>
+        </div>
+      </div>
+      <div>
+        <div class="card"><div class="card-h"><div class="step">A</div>
+          <div><h2>文字</h2><p>空にすると、曲名やチャンネル名がそのまま使われます</p></div></div>
+          <div class="card-b">
+            <label class="f"><div class="lab"><span>大きい文字</span><em>改行するとそこで行が変わります</em></div>
+              <textarea id="th-title" rows="2"></textarea>
+              <div class="fieldhint">空にすると曲名に戻ります。入れた改行は必ず残ります。</div></label>
+            <label class="f"><div class="lab"><span>小さい文字</span><em>作者クレジットなど</em></div>
+              <input type="text" id="th-subtitle"></label>
+            <label class="f"><div class="lab"><span>いちばん下の文字</span><em>ふだんはチャンネル名</em></div>
+              <input type="text" id="th-channel"></label>
+          </div>
+        </div>
+        <div class="card" style="margin-top:18px"><div class="card-h"><div class="step">◐</div>
+          <div><h2>見た目</h2><p>この曲だけの調整です（他の曲には影響しません）</p></div></div>
+          <div class="card-b">
+            <label class="f"><div class="lab"><span>文字の大きさ</span><em id="th-scale-v"></em></div>
+              <input type="range" id="th-scale" min="0.5" max="1.6" step="0.05"></label>
+            <label class="f"><div class="lab"><span>入る横幅</span><em id="th-width-v"></em></div>
+              <input type="range" id="th-width" min="0.4" max="0.92" step="0.02"></label>
+            <label class="f"><div class="lab"><span>自動で折り返す行数</span><em id="th-lines-v"></em></div>
+              <input type="range" id="th-lines" min="1" max="4" step="1"></label>
+            <label class="f"><div class="lab"><span>黒幕の濃さ</span><em id="th-scrim-v"></em></div>
+              <input type="range" id="th-scrim" min="0" max="1" step="0.05"></label>
+            <label class="f" style="flex-direction:row;align-items:center;gap:10px">
+              <input type="checkbox" id="th-rule" style="width:auto;margin:0">
+              <span>文字のあいだに区切り線を引く</span></label>
+            <div class="actions">
+              <button class="btn go" id="th-save">保存する</button>
+              <button class="btn ghost" id="th-reset">既定に戻す</button>
+            </div>
+            <div class="fieldhint">保存すると <code>thumbnail.png</code> が作り直され、次の投稿でこれが使われます。</div>
+          </div>
+        </div>
+      </div>
+    </div>
   </section>
 
   <!-- ============ PROMPTS ============ -->
@@ -421,6 +481,7 @@ $('#tabs').onclick = e => { const b = e.target.closest('button'); if(!b) return;
   if(b.dataset.v==='prompts'){ loadPrompts(); loadDescTemplate(); }
   if(b.dataset.v==='account') loadAccount();
   if(b.dataset.v==='editor') showEditor();
+  if(b.dataset.v==='thumb') loadThumbTracks();
 };
 
 /* ---------- 動画エディタ(editor.html を iframe で表示。保存した brand.json が以後の動画作成に使われる) ---------- */
@@ -432,6 +493,92 @@ function showEditor(){
   _editorSlug = '';
 }
 window.openInEditor = slug => { _editorSlug = slug; $('#tabs button[data-v="editor"]').click(); };
+
+/* ---------- サムネの文字(曲ごとの上書きを thumb.json に保存する) ---------- */
+const TH_LOOK = ['thumb_title_scale','thumb_title_width','thumb_title_lines','thumb_scrim','thumb_rule'];
+const TH_EL = {thumb_title_scale:'th-scale', thumb_title_width:'th-width',
+               thumb_title_lines:'th-lines', thumb_scrim:'th-scrim', thumb_rule:'th-rule'};
+let thSlug = '', thDirty = false, thTimer = 0, thSeq = 0;
+
+function thSpec(){
+  const o = {title:$('#th-title').value, subtitle:$('#th-subtitle').value,
+             channel:$('#th-channel').value};
+  for(const k of TH_LOOK){
+    const el = $('#'+TH_EL[k]);
+    o[k] = k==='thumb_rule' ? el.checked
+         : k==='thumb_title_lines' ? parseInt(el.value,10) : parseFloat(el.value);
+  }
+  return o;
+}
+function thShowValues(){
+  $('#th-scale-v').textContent = (+$('#th-scale').value).toFixed(2)+'倍';
+  $('#th-width-v').textContent = Math.round($('#th-width').value*100)+'%';
+  $('#th-lines-v').textContent = $('#th-lines').value+'行まで';
+  $('#th-scrim-v').textContent = (+$('#th-scrim').value).toFixed(2);
+}
+async function loadThumbTracks(){
+  let ts; try{ ts = await api('/api/tracks'); }catch(e){ return; }
+  const withCover = ts.filter(t=>t.has_cover);
+  $('#th-none').hidden = withCover.length>0;
+  $('#th-main').hidden = withCover.length===0;
+  if(!withCover.length) return;
+  $('#th-slug').innerHTML = withCover.map(t=>
+    `<option value="${t.slug}">${esc(t.title)}</option>`).join('');
+  if(!withCover.some(t=>t.slug===thSlug)) thSlug = withCover[0].slug;
+  $('#th-slug').value = thSlug;
+  await loadThumb();
+}
+async function loadThumb(){
+  let d; try{ d = await api('/api/tracks/'+thSlug+'/thumbnail'); }catch(e){ return; }
+  // 上書きが無い項目は、実際に使われる文字をそのまま入れておく。
+  // 淡い例示にすると「何が出るのか」が分からないため。
+  $('#th-title').value    = d.spec.title    ?? d.defaults.title;
+  $('#th-subtitle').value = d.spec.subtitle ?? d.defaults.subtitle;
+  $('#th-channel').value  = d.spec.channel  ?? d.defaults.channel;
+  for(const k of TH_LOOK){
+    const el = $('#'+TH_EL[k]), v = d.spec[k] ?? d.look[k];
+    if(k==='thumb_rule') el.checked = !!v; else el.value = v;
+  }
+  thShowValues(); thDirty = false; thPreview();
+}
+async function thPreview(){
+  const my = ++thSeq;                       // 打つのが速いと返りが前後するので番号で見る
+  $('#th-state').textContent = '描いています…';
+  try{
+    const r = await fetch('/api/tracks/'+thSlug+'/thumbnail/preview',
+      {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(thSpec())});
+    if(!r.ok) throw new Error((await r.json()).error || '失敗しました');
+    const blob = await r.blob();
+    if(my !== thSeq) return;                // もっと新しい要求が出ている
+    const old = $('#th-prev').src;
+    $('#th-prev').src = URL.createObjectURL(blob);
+    if(old.startsWith('blob:')) URL.revokeObjectURL(old);
+    $('#th-state').textContent = thDirty ? '未保存' : '保存済み';
+  }catch(e){ if(my===thSeq) $('#th-state').textContent = e.message; }
+}
+function thTouch(){ thDirty = true; thShowValues();
+  clearTimeout(thTimer); thTimer = setTimeout(thPreview, 350); }
+
+$('#th-slug').onchange = e => { thSlug = e.target.value; loadThumb(); };
+for(const id of ['th-title','th-subtitle','th-channel'])
+  $('#'+id).addEventListener('input', thTouch);
+for(const k of TH_LOOK) $('#'+TH_EL[k]).addEventListener('input', thTouch);
+$('#th-rule').addEventListener('change', thTouch);
+$('#th-save').onclick = async () => {
+  try{
+    await api('/api/tracks/'+thSlug+'/thumbnail',
+      {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(thSpec())});
+    thDirty = false; $('#th-state').textContent = '保存済み';
+    toast('サムネイルを保存しました');
+  }catch(e){ toast(e.message, true); }
+};
+$('#th-reset').onclick = async () => {
+  if(!confirm('この曲の上書きを捨てて、曲名と共通設定に戻します。よろしいですか？')) return;
+  try{
+    await api('/api/tracks/'+thSlug+'/thumbnail', {method:'DELETE'});
+    await loadThumb(); toast('既定に戻しました');
+  }catch(e){ toast(e.message, true); }
+};
 
 /* ---------- 説明文テンプレート([TITLE]/[NOTE] を差し込む定型文) ---------- */
 let DESC_TEMPLATE = '';
