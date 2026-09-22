@@ -78,7 +78,8 @@
         <span class="status" id="clip"></span>
       </div>
       <p class="note">
-        プレビューは Canvas による近似です（ffmpeg の FFT とは計算が異なります）。円の大きさ・本数・濃さを決めるには十分ですが、
+        解析（FFT・平滑化・帯域の分け方）は <code>spectrum.py</code> と同じ計算なので、ここでの見え方がそのまま動画になります。
+        フレームレートを変えるとプレビューの描画回数も一緒に変わります（平滑化はフレームごとに掛かるため）。
         最終的な色味は <code>python3 make_video.py --preview 12 …</code> で実フレームを書き出して確認してください。
       </p>
     </section>
