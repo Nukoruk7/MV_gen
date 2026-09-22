@@ -200,6 +200,21 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--signal)
    右の調整を送っても見えたままになるよう貼り付けておく */
 #th-main{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}
 #th-main>div:first-child{position:sticky; top:20px}
+/* 文字の置き場所を選ぶ3×3。画面のどこに出るかがそのまま形で分かるようにする */
+.align-grid{display:grid; grid-template-columns:repeat(3,1fr); gap:6px; max-width:186px; margin-top:6px}
+.align-grid button{display:flex; aspect-ratio:16/9; padding:5px; cursor:pointer;
+  border:1px solid var(--line); border-radius:7px; background:var(--panel-2)}
+.align-grid button:hover{border-color:var(--line-2)}
+.align-grid button i{display:block; width:42%; height:17%; border-radius:2px;
+  background:var(--dim)}
+.align-grid button[data-v="top"]{align-items:flex-start}
+.align-grid button[data-v="middle"]{align-items:center}
+.align-grid button[data-v="bottom"]{align-items:flex-end}
+.align-grid button[data-h="left"]{justify-content:flex-start}
+.align-grid button[data-h="center"]{justify-content:center}
+.align-grid button[data-h="right"]{justify-content:flex-end}
+.align-grid button.on{border-color:var(--signal); background:var(--signal-soft)}
+.align-grid button.on i{background:var(--signal)}
 @media (max-width:820px){#th-main{grid-template-columns:1fr} #th-main>div:first-child{position:static}}
 .preset{border:1px solid var(--line); border-radius:14px; background:var(--panel); padding:14px 16px; margin-bottom:12px}
 .preset h4{margin:0 0 3px; font-size:14px; font-weight:600}
@@ -370,6 +385,8 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--signal)
         <div class="card" style="margin-top:18px"><div class="card-h"><div class="step">◐</div>
           <div><h2>見た目</h2><p>この曲だけの調整です（他の曲には影響しません）</p></div></div>
           <div class="card-b">
+            <label class="f"><div class="lab"><span>文字の位置</span><em id="th-align-v"></em></div>
+              <div class="align-grid" id="th-align"></div></label>
             <label class="f"><div class="lab"><span>文字の大きさ</span><em id="th-scale-v"></em></div>
               <input type="range" id="th-scale" min="0.5" max="1.6" step="0.05"></label>
             <label class="f"><div class="lab"><span>入る横幅</span><em id="th-width-v"></em></div>
@@ -498,11 +515,23 @@ window.openInEditor = slug => { _editorSlug = slug; $('#tabs button[data-v="edit
 const TH_LOOK = ['thumb_title_scale','thumb_title_width','thumb_title_lines','thumb_scrim','thumb_rule'];
 const TH_EL = {thumb_title_scale:'th-scale', thumb_title_width:'th-width',
                thumb_title_lines:'th-lines', thumb_scrim:'th-scrim', thumb_rule:'th-rule'};
-let thSlug = '', thDirty = false, thTimer = 0, thSeq = 0;
+const TH_V = {top:'上', middle:'中央', bottom:'下'}, TH_H = {left:'左', center:'中央', right:'右'};
+let thSlug = '', thDirty = false, thTimer = 0, thSeq = 0, thAlign = 'bottom-right';
+
+$('#th-align').innerHTML = Object.keys(TH_V).flatMap(v => Object.keys(TH_H).map(h =>
+  `<button type="button" data-a="${v}-${h}" data-v="${v}" data-h="${h}"
+     title="${TH_V[v]}・${TH_H[h]}"><i></i></button>`)).join('');
+function thShowAlign(){
+  const [v,h] = thAlign.split('-');
+  $('#th-align-v').textContent = TH_V[v]+'・'+TH_H[h];
+  for(const b of $('#th-align').children) b.classList.toggle('on', b.dataset.a===thAlign);
+}
+$('#th-align').onclick = e => { const b = e.target.closest('button'); if(!b) return;
+  thAlign = b.dataset.a; thShowAlign(); thTouch(); };
 
 function thSpec(){
   const o = {title:$('#th-title').value, subtitle:$('#th-subtitle').value,
-             channel:$('#th-channel').value};
+             channel:$('#th-channel').value, thumb_align:thAlign};
   for(const k of TH_LOOK){
     const el = $('#'+TH_EL[k]);
     o[k] = k==='thumb_rule' ? el.checked
@@ -539,7 +568,8 @@ async function loadThumb(){
     const el = $('#'+TH_EL[k]), v = d.spec[k] ?? d.look[k];
     if(k==='thumb_rule') el.checked = !!v; else el.value = v;
   }
-  thShowValues(); thDirty = false; thPreview();
+  thAlign = d.spec.thumb_align ?? d.look.thumb_align ?? 'bottom-right';
+  thShowAlign(); thShowValues(); thDirty = false; thPreview();
 }
 async function thPreview(){
   const my = ++thSeq;                       // 打つのが速いと返りが前後するので番号で見る

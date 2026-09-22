@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-make_thumbnail.py -- 背景イラストの右下に曲名を乗せたサムネイル画像を1枚作る。
+make_thumbnail.py -- 背景イラストに曲名を乗せたサムネイル画像を1枚作る。
 
     python3 make_thumbnail.py --bg cover.png --title "夜明けのまえに" \
                               --subtitle "Music by AI × Kotaro" -o thumbnail.png
@@ -11,10 +11,11 @@ make_thumbnail.py -- 背景イラストの右下に曲名を乗せたサムネ�
 
 動画と同じ brand.json を読むので、フォント・文字色・チャンネル名は
 チャンネル全体で揃う。ただしサムネイルは一覧で小さく表示されるため、
-文字は動画の隅に出すものよりずっと大きく、右下に固めて置く。
+文字は動画の隅に出すものよりずっと大きく、9か所から選んだ位置に固めて置く
+（brand.json の thumb_align、既定は右下）。
 
 背景の明るさに負けないよう、文字が乗る範囲に合わせた黒幕をぼかして
-重ねてから描く。YouTube のサムネイルとしてそのまま使える。
+重ねてから描く（黒幕も文字を置いた側に寄る）。YouTube のサムネイルとしてそのまま使える。
 """
 
 from __future__ import annotations
@@ -38,8 +39,8 @@ MAX_BYTES = 2 * 1024 * 1024
 SPEC_NAME = "thumb.json"
 
 # サムネ画面から変えられる見た目の項目（brand.json の同名の値を上書きする）
-LOOK_KEYS = ("thumb_scrim", "thumb_title_scale", "thumb_title_width",
-             "thumb_title_lines", "thumb_rule")
+LOOK_KEYS = ("thumb_align", "thumb_scrim", "thumb_title_scale",
+             "thumb_title_width", "thumb_title_lines", "thumb_rule")
 
 # 行頭に置きたくない文字（簡易的な禁則処理）
 NO_LINE_START = "、。，．,.!?！？」』）］｝〉》”’:;・ー"
@@ -53,12 +54,22 @@ def cover_fit(im: Image.Image, w: int, h: int) -> Image.Image:
     return im.crop((left, top, left + w, top + h))
 
 
-def scrim(im: Image.Image, strength: float, block: tuple[int, int, int, int]) -> Image.Image:
+def _axis(t: np.ndarray, side: str) -> np.ndarray:
+    """0〜1 の座標を「文字を置いた側ほど大きい値」に読み替える。"""
+    if side in ("bottom", "right"):
+        return t
+    if side in ("top", "left"):
+        return 1.0 - t
+    return 1.0 - np.abs(2.0 * t - 1.0)      # 中央。真ん中が山になる
+
+
+def scrim(im: Image.Image, strength: float, block: tuple[int, int, int, int],
+          valign: str, halign: str) -> Image.Image:
     """文字が背景に負けないように黒幕を重ねる。
 
     2枚を足し合わせている。
-      1) 右下ほど濃くなるグラデーション … 画面全体の締まりを出す
-      2) 文字が乗る範囲をぼかしたもの   … 明るいイラストでも白文字が確実に読める
+      1) 文字を置いた側ほど濃くなるグラデーション … 画面全体の締まりを出す
+      2) 文字が乗る範囲をぼかしたもの             … 明るいイラストでも白文字が確実に読める
     (2) だけだと四角い板に見えるので、半径いっぱいにぼかして (1) になじませる。
     背景の明るさに関係なく効かせたいので、ここは幾何だけで決めている。
     """
@@ -67,15 +78,19 @@ def scrim(im: Image.Image, strength: float, block: tuple[int, int, int, int]) ->
     w, h = im.size
     yy = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]   # 0=上 1=下
     xx = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]   # 0=左 1=右
-    grad = (yy ** 2.4) * 0.42 + (yy ** 1.4) * (xx ** 1.6) * 0.80
+    v, hz = _axis(yy, valign), _axis(xx, halign)
+    grad = (v ** 2.4) * 0.42 + (v ** 1.4) * (hz ** 1.6) * 0.80
 
     x0, y0, x1, y1 = block
     pad = int(h * 0.04)
     blur = int(h * 0.14)
+    # 文字が寄っている側は画面外まで伸ばして、切れ目ができないようにする
+    ex0 = x0 - (blur if halign == "left" else pad)
+    ex1 = x1 + (blur if halign == "right" else pad)
+    ey0 = y0 - (blur if valign == "top" else pad)
+    ey1 = y1 + (blur if valign == "bottom" else pad)
     patch = Image.new("L", (w, h), 0)
-    ImageDraw.Draw(patch).rounded_rectangle(
-        [x0 - pad, y0 - pad, x1 + blur, y1 + blur],   # 右下は画面外まで伸ばして切れ目を作らない
-        radius=pad, fill=255)
+    ImageDraw.Draw(patch).rounded_rectangle([ex0, ey0, ex1, ey1], radius=pad, fill=255)
     patch = np.asarray(patch.filter(ImageFilter.GaussianBlur(blur)), dtype=np.float32) / 255.0
 
     g = np.clip(np.maximum(grad, patch * 0.74) * strength, 0.0, 1.0)[..., None]
@@ -130,10 +145,15 @@ def _fix_line_start(lines: list[str]) -> list[str]:
     return [ln for ln in lines if ln != "" or len(lines) == 1]
 
 
+ALIGNS = tuple(f"{v}-{h}" for v in ("top", "middle", "bottom")
+               for h in ("left", "center", "right"))
+
+
 def compose(b: Brand, bg: Path, title: str, subtitle: str) -> Image.Image:
     """サムネイル画像を組み立てる（保存はしない）。"""
     W, H = b.thumb_width, b.thumb_height
     unit = H / 720                      # 720pを基準にしたスケール係数
+    valign, halign = (b.thumb_align if b.thumb_align in ALIGNS else "bottom-right").split("-")
 
     im = cover_fit(Image.open(bg).convert("RGB"), W, H).convert("RGBA")
     d = ImageDraw.Draw(im)
@@ -143,7 +163,6 @@ def compose(b: Brand, bg: Path, title: str, subtitle: str) -> Image.Image:
 
     margin = int(46 * unit)
     limit = W * b.thumb_title_width          # 文字を入れてよい横幅
-    right = W - margin
 
     # --- 曲名の大きさを決める -------------------------------------------------
     # 指定行数と横幅に収まる中でいちばん大きいサイズ。一覧では縮小されて表示
@@ -165,50 +184,78 @@ def compose(b: Brand, bg: Path, title: str, subtitle: str) -> Image.Image:
     font_sub = b.font(int(max(20 * unit, size * 0.30)))
     font_ch = b.font(int(max(18 * unit, size * 0.24)))
     line_h = int(font_title.size * 1.20)
+    sub_step = int(font_sub.size * 1.5)
 
-    # --- 位置を先に全部決める（黒幕を文字の範囲に合わせるため）-----------------
-    plan: list[tuple[str, ImageFont.FreeTypeFont, int, str, int]] = []   # 文字,書体,y,色,ぼかし
-    y = H - margin
-    if b.channel_name:
-        plan.append((b.channel_name, font_ch, y, "#ffffff", 6))
-        y -= int(font_sub.size * 1.5)
-    if subtitle:
-        plan.append((subtitle, font_sub, y, b.subtitle_color, 6))
-        y -= int(font_sub.size * 1.5)
+    # --- 上から順に「何を、いくつ下げて置くか」を決める -------------------------
+    # 先頭の曲名のベースラインを 0 として、下向きの距離で並べる。
+    # あとで縦の置き場所に合わせてまとめて動かす。
+    rows: list[tuple[str, ImageFont.FreeTypeFont, float, str, int]] = []
+    for i, line in enumerate(lines):
+        rows.append((line, font_title, i * line_h, b.title_color, 11))
+    at = (len(lines) - 1) * line_h
 
-    rule = None
+    rule_h = max(2, int(4 * unit))
+    rule_at = None
     if b.thumb_rule and (subtitle or b.channel_name):
         # 曲名とクレジットのあいだの細い横線。縦線にすると曲名のあとの
         # カーソルのように見えてしまう。
-        rule_h = max(2, int(4 * unit))
-        rule_len = min(max((measure(x, font_title) for x in lines), default=0) * 0.5,
-                       limit * 0.4)
-        rule = [right - rule_len, y - rule_h, right, y]
-        y -= int(font_title.size * 0.50)     # 下の行のはらいと線がぶつからない間隔
+        at += int(font_title.size * 0.50)    # 下の行のはらいと線がぶつからない間隔
+        rule_at = at
+    if subtitle:
+        at += sub_step
+        rows.append((subtitle, font_sub, at, b.subtitle_color, 6))
+    if b.channel_name:
+        at += sub_step
+        rows.append((b.channel_name, font_ch, at, "#ffffff", 6))
 
-    for line in reversed(lines):
-        plan.append((line, font_title, y, b.title_color, 11))
-        y -= line_h
+    # --- 縦の置き場所 ---------------------------------------------------------
+    top_over = font_title.getmetrics()[0]                    # 先頭行がベースラインより上に出る分
+    bottom_over = rows[-1][1].getmetrics()[1] if rows else 0  # 最終行が下に出る分
+    span = at + top_over + bottom_over
+    if valign == "top":
+        first = margin + top_over
+    elif valign == "bottom":
+        first = H - margin - at
+    else:
+        first = (H - span) / 2 + top_over
 
-    block_left = int(min(right - measure(t, f) for t, f, *_ in plan))
-    block_top = int(y + line_h - font_title.size)
+    # --- 横の置き場所 ---------------------------------------------------------
+    x = {"left": margin, "center": W / 2, "right": W - margin}[halign]
+    anchor = {"left": "ls", "center": "ms", "right": "rs"}[halign]
+
+    def extent(w: float) -> tuple[float, float]:
+        if halign == "left":
+            return x, x + w
+        if halign == "right":
+            return x - w, x
+        return x - w / 2, x + w / 2
+
+    # --- 黒幕を文字の範囲に合わせてから描く -------------------------------------
+    widths = [measure(t, f) for t, f, *_ in rows]
+    block_x0 = min((extent(w)[0] for w in widths), default=x)
+    block_x1 = max((extent(w)[1] for w in widths), default=x)
     im = scrim(im.convert("RGB"), b.thumb_scrim,
-               (block_left, block_top, right, H - margin)).convert("RGBA")
+               (int(block_x0), int(first - top_over),
+                int(block_x1), int(first + at + bottom_over)),
+               valign, halign).convert("RGBA")
     d = ImageDraw.Draw(im)
 
-    # --- 描く -----------------------------------------------------------------
     def shadowed(xy, s, f, fill, blur):
         """影付きテキスト。黒幕と合わせて、明るいイラストでも白文字が読めるようにする。"""
         tmp = Image.new("RGBA", im.size, (0, 0, 0, 0))
         ImageDraw.Draw(tmp).text((xy[0], xy[1] + 3 * unit), s, font=f,
-                                 fill=(0, 0, 0, 190), anchor="rs")
+                                 fill=(0, 0, 0, 190), anchor=anchor)
         im.alpha_composite(tmp.filter(ImageFilter.GaussianBlur(blur)))
-        d.text(xy, s, font=f, fill=fill, anchor="rs")
+        d.text(xy, s, font=f, fill=fill, anchor=anchor)
 
-    if rule:
-        d.rounded_rectangle(rule, radius=int(max(2, 4 * unit) / 2), fill=(255, 255, 255, 170))
-    for text, font, ty, color, blur in plan:
-        shadowed((right, ty), text, font, color, blur)
+    if rule_at is not None:
+        rule_len = min(max(widths[:len(lines)], default=0) * 0.5, limit * 0.4)
+        rx0, rx1 = extent(rule_len)
+        ry = first + rule_at
+        d.rounded_rectangle([rx0, ry - rule_h, rx1, ry],
+                            radius=int(rule_h / 2), fill=(255, 255, 255, 170))
+    for text, font, off, color, blur in rows:
+        shadowed((x, first + off), text, font, color, blur)
 
     return im.convert("RGB")
 
@@ -248,10 +295,11 @@ def save_spec(track_dir: Path, spec: dict) -> dict:
     for k in ("title", "subtitle", "channel"):
         if k in spec:
             keep[k] = str(spec[k] or "")
+    cast = {"thumb_align": lambda v: str(v) if str(v) in ALIGNS else "bottom-right",
+            "thumb_rule": bool, "thumb_title_lines": int}
     for k in LOOK_KEYS:
         if k in spec and spec[k] is not None:
-            keep[k] = bool(spec[k]) if k == "thumb_rule" else (
-                int(spec[k]) if k == "thumb_title_lines" else float(spec[k]))
+            keep[k] = cast.get(k, float)(spec[k])
     track_dir.mkdir(parents=True, exist_ok=True)
     (track_dir / SPEC_NAME).write_text(
         json.dumps(keep, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

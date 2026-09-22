@@ -104,7 +104,8 @@ class Brand:
     # サムネイル（make_thumbnail.py）。一覧では小さく出るので文字は動画より大きい
     thumb_width: int = 1280            # YouTube の推奨サイズ
     thumb_height: int = 720
-    thumb_scrim: float = 0.85          # 右下に寄せた黒幕の濃さ（0で無効）
+    thumb_align: str = "bottom-right"  # 文字の置き場所 top/middle/bottom - left/center/right
+    thumb_scrim: float = 0.85          # 文字の側に寄せた黒幕の濃さ（0で無効）
     thumb_title_scale: float = 1.0     # 曲名の大きさの倍率
     thumb_title_width: float = 0.72    # 曲名を入れてよい横幅（画面幅に対する割合）
     thumb_title_lines: int = 2         # 曲名の最大行数。超えると自動で小さくなる
