@@ -167,5 +167,5 @@ def render_frames(b, text_png, out_dir):
     out_dir.mkdir(parents=True, exist_ok=True)
     n = op.n_frames
     for k in range(n):
-        op.frame(k / op.fps, layer).save(out_dir / f"op_{k:04d}.png")
+        op.frame(k / op.fps, layer).save(out_dir / f"op_{k:04d}.png", compress_level=1)
     return n

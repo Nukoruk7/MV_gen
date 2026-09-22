@@ -265,7 +265,27 @@ def draw_text_layer(b: Brand, title: str, subtitle: str, dest: Path) -> Path:
     if b.text_opacity < 1.0:                   # 文字全体の濃さ
         k = max(0.0, min(1.0, b.text_opacity))
         layer.putalpha(layer.getchannel("A").point(lambda a: int(a * k)))
-    layer.save(dest)
+    layer.save(dest, compress_level=1)
+    return dest
+
+
+def prepare_background(b: Brand, src: Path, dest: Path) -> Path:
+    """背景を先に画面サイズへ整え、黒幕も焼き込んでおく。
+
+    ffmpeg 側でやると、静止画でも毎フレーム拡大縮小が走って重い。
+    背景を動かす設定のときは、動かす余白ぶんだけ大きめに作る。
+    """
+    W, H = b.width, b.height
+    over = 1.06 if b.motion == "drift" else 1.0
+    tw, th = int(W * over), int(H * over)
+    im = Image.open(src).convert("RGB")
+    k = max(tw / im.width, th / im.height)                 # 画面を埋めるcover配置
+    im = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.LANCZOS)
+    left, top = (im.width - tw) // 2, (im.height - th) // 2
+    im = im.crop((left, top, left + tw, top + th))
+    if b.scrim_opacity > 0:                                # 黒幕
+        im = Image.blend(im, Image.new("RGB", im.size, (0, 0, 0)), b.scrim_opacity)
+    im.save(dest, compress_level=1)
     return dest
 
 
@@ -284,7 +304,7 @@ def draw_bar_mask(b: Brand, dest: Path) -> Path:
         t = i / max(n - 1, 1)
         color = tuple(int(c0[k] + (c1[k] - c0[k]) * t) for k in range(3))
         d.rectangle([i * bar_w + gap / 2, 0, (i + 1) * bar_w - gap / 2 - 1, h], fill=color)
-    mask.save(dest)
+    mask.save(dest, compress_level=1)
     return dest
 
 
@@ -330,26 +350,34 @@ def build_filtergraph(b: Brand, duration: float, with_audio: bool = True,
     sw, sh = b.strip_size
     fade_out_st = max(0.0, duration - b.fade_out)
 
-    # 背景: 画面を埋めるcover配置 → 黒幕 →（任意で）ゆっくりドリフト
+    # 背景は prepare_background() で画面サイズ・黒幕まで済ませてある。
+    # ここでは動かすぶんの切り出しだけ。
     if b.motion == "drift":
-        over = 1.06  # 動かす余白ぶんだけ大きめにスケール
-        bg = (f"scale={int(W * over)}:{int(H * over)}:force_original_aspect_ratio=increase,"
-              f"crop={W}:{H}:x='(in_w-out_w)/2+sin(t/9)*(in_w-out_w)/2'"
+        bg = (f"crop={W}:{H}:x='(in_w-out_w)/2+sin(t/9)*(in_w-out_w)/2'"
               f":y='(in_h-out_h)/2+cos(t/13)*(in_h-out_h)/2'")
     else:
-        bg = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}"
+        bg = "null"
 
     g = [
         # --- 背景レイヤー ---
-        f"[0:v]{bg},setsar=1,"
-        f"drawbox=x=0:y=0:w=iw:h=ih:color=black@{b.scrim_opacity}:t=fill,format=rgb24[bg]",
+        f"[0:v]{bg},setsar=1,format=rgb24[bg]",
 
         # --- バーの帯（spectrum.py が作ったものを入力4から受け取る）を
         #     横に引き伸ばし、マスクを乗算して色とすき間を与える ---
         f"[4:v]scale={sw}:{sh}:flags=neighbor,format=rgb24[bars]",
         "[3:v]format=rgb24[mask]",
-        "[bars][mask]blend=all_mode=multiply:shortest=1,format=rgb24[strip]",
+        "[bars][mask]blend=all_mode=multiply:shortest=1,format=rgb24[strip0]",
     ]
+
+    # 発光は帯のうちに掛ける（全画面に掛けるより画素数が6分の1以下で済む）
+    if b.spectrum_glow > 0:
+        g += [
+            "[strip0]split=2[st_raw][st_blur]",
+            f"[st_blur]gblur=sigma={b.spectrum_glow}[st_glow]",
+            "[st_raw][st_glow]blend=all_mode=screen,format=rgb24[strip]",
+        ]
+    else:
+        g += ["[strip0]null[strip]"]
 
     if b.is_circle:
         # --- 帯を円環に貼り替える（入力4=xmap, 5=ymap）---
@@ -367,15 +395,7 @@ def build_filtergraph(b: Brand, duration: float, with_audio: bool = True,
             f"[stacked]pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black,format=rgb24[shaped]",
         ]
 
-    if b.spectrum_glow > 0:
-        # ぼかしたコピーをscreen合成して“発光”させる
-        g += [
-            "[shaped]split=2[sp_raw][sp_blur]",
-            f"[sp_blur]gblur=sigma={b.spectrum_glow}[sp_glow]",
-            "[sp_raw][sp_glow]blend=all_mode=screen,format=rgb24[spec]",
-        ]
-    else:
-        g += ["[shaped]copy[spec]"]
+    g += ["[shaped]null[spec]"]
 
     # --- 明るさをそのまま不透明度に変換して重ねる（黒い部分は完全に透明）---
     k = b.spectrum_opacity / 3.0
@@ -433,6 +453,9 @@ def render(audio: Path, bg: Path, title: str, subtitle: str, out: Path,
     ymap_pgm = out.with_suffix(".ymap.pgm")
     layers = [text_png, mask_png]
 
+    bg_png = out.with_suffix(".bg.png")
+    layers.append(bg_png)
+    prepare_background(b, bg, bg_png)
     draw_text_layer(b, title, subtitle, text_png)
     draw_bar_mask(b, mask_png)
 
@@ -456,7 +479,7 @@ def render(audio: Path, bg: Path, title: str, subtitle: str, out: Path,
     sw, sh = b.strip_size
     cmd = [
         ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-stats",
-        "-loop", "1", "-framerate", str(b.fps), "-i", str(bg),        # 0: 背景イラスト
+        "-loop", "1", "-framerate", str(b.fps), "-i", str(bg_png),    # 0: 背景（整形済み）
         "-i", str(audio),                                             # 1: 音声
         "-i", str(text_png),                                          # 2: 文字レイヤー
         "-loop", "1", "-framerate", str(b.fps), "-i", str(mask_png),  # 3: バー形状マスク
