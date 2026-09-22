@@ -153,6 +153,11 @@ async def save_image(up: UploadFile, dest: Path) -> str | None:
     return None
 
 
+def thumbnail_path(slug: str) -> Path | None:
+    d = store.track_dir(slug)
+    return next((p for p in (d / "thumbnail.png", d / "thumbnail.jpg") if p.exists()), None)
+
+
 def refresh_thumbnail(slug: str) -> str | None:
     """カバー画像か曲名が変わったらサムネイルを作り直す。
 
@@ -301,6 +306,21 @@ def api_upload(payload: dict):
     def work(job: jobs.Job):
         job.log(f"=== YouTube へ投稿: {rec['title']}")
         res = youtube.upload(job, rec, video, privacy)
+
+        # サムネイルの設定は投稿のあと。ここで失敗しても動画はもう上がって
+        # いるので、投稿自体は成功として扱い、理由だけログに残す。
+        if not thumbnail_path(rec["slug"]):
+            refresh_thumbnail(rec["slug"])          # 古い曲にはまだ無いので作る
+        thumb = thumbnail_path(rec["slug"])
+        if thumb:
+            try:
+                youtube.set_thumbnail(res["id"], thumb)
+                job.log(f"[+] サムネイルを設定しました（{thumb.name}）")
+            except Exception as e:                                # noqa: BLE001
+                job.log(f"[!] サムネイルは設定できませんでした: {youtube.explain(e)}")
+        else:
+            job.log("[!] サムネイル画像が無いので、YouTube が自動で選んだ静止画になります")
+
         fresh = store.load_track(rec["slug"]) or rec
         fresh["youtube_id"], fresh["youtube_url"] = res["id"], res["url"]
         store.save_track(store.strip(fresh))

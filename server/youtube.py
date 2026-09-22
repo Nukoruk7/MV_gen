@@ -233,3 +233,53 @@ def upload(job, rec: dict, video: Path, privacy: str) -> dict:
                 last = pct
     vid = res["id"]
     return {"id": vid, "url": f"https://www.youtube.com/watch?v={vid}"}
+
+
+# サムネイルの制限。thumbnails.set は youtube.upload の許可で通るので、
+# 連携をやり直してもらう必要はない。
+THUMB_MAX_BYTES = 2 * 1024 * 1024
+THUMB_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+
+
+def set_thumbnail(video_id: str, image: Path) -> None:
+    """投稿した動画にサムネイルを設定する。
+
+    受け付けてもらえない条件は先に自分で弾く。通信してから断られるより、
+    理由がはっきりするため。
+    """
+    yt = service()
+    if yt is None:
+        raise RuntimeError("YouTube と連携していません")
+
+    mime = THUMB_MIME.get(image.suffix.lower())
+    if mime is None:
+        raise RuntimeError(f"PNG か JPEG にしてください（{image.suffix}）")
+    size = image.stat().st_size
+    if size > THUMB_MAX_BYTES:
+        raise RuntimeError(f"2MBを超えています（{size / 1e6:.1f} MB）")
+
+    media = MediaFileUpload(str(image), mimetype=mime, resumable=False)
+    yt.thumbnails().set(videoId=video_id, media_body=media).execute()
+
+
+def explain(e: Exception) -> str:
+    """APIの失敗を、次にどうすればよいか分かる日本語にする。"""
+    if not isinstance(e, HttpError):
+        return str(e)
+    reason = ""
+    try:
+        errors = json.loads(e.content.decode("utf-8"))["error"].get("errors") or []
+        reason = errors[0].get("reason", "")
+    except Exception:                                      # noqa: BLE001
+        pass
+    known = {
+        "forbidden": "チャンネルの電話番号確認が済んでいないと、"
+                     "サムネイルは設定できません（YouTube Studio から確認できます）",
+        "mediaBodyRequired": "画像が空でした",
+        "invalidImage": "画像を読めませんでした。PNG か JPEG か確認してください",
+        "mediaBodyTooLarge": "画像が2MBを超えています",
+        "videoNotFound": "その動画が見つかりません（反映待ちの可能性があります）",
+        "rateLimitExceeded": "短時間に要求が多すぎます。しばらく待ってからやり直してください",
+        "quotaExceeded": "今日のAPI利用量を使い切りました",
+    }
+    return known.get(reason) or f"APIエラー {e.status_code}" + (f" ({reason})" if reason else "")
