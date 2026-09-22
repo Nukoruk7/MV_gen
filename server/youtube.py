@@ -74,21 +74,62 @@ def disconnect() -> None:
     TOKEN.unlink(missing_ok=True)
 
 
+def client_config() -> dict:
+    """client_secret.json の中身（web / installed のどちらでも取り出す）。"""
+    if not has_client_secret():
+        return {}
+    try:
+        data = json.loads(CLIENT_SECRET.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return {}
+    return data.get("web") or data.get("installed") or data
+
+
+def normalize_token(info: dict) -> dict:
+    """いろいろな形式のトークンを google-auth が読める形にそろえる。
+
+    - 新しい形式（Credentials.to_json）… そのまま
+    - 古い形式（access_token / token_expiry など）… 名前を移し替える
+    - client_id / client_secret が入っていない場合は client_secret.json から補う
+    """
+    info = dict(info)
+    if "token" not in info and "access_token" in info:
+        info["token"] = info.pop("access_token")
+    if "scopes" not in info and "scope" in info:
+        info["scopes"] = str(info.pop("scope")).split()
+    cfg = client_config()
+    for key in ("client_id", "client_secret"):
+        if not info.get(key) and cfg.get(key):
+            info[key] = cfg[key]
+    info.setdefault("token_uri", cfg.get("token_uri", "https://oauth2.googleapis.com/token"))
+    info.setdefault("scopes", SCOPES)
+    return info
+
+
 def credentials() -> Credentials | None:
-    """保存済みのアクセス権を返す。期限切れなら黙って更新する。"""
+    """保存済みのアクセス権を返す。期限切れ・未取得なら黙って更新する。"""
     if not has_token():
         return None
     try:
-        creds = Credentials.from_authorized_user_info(json.loads(TOKEN.read_text(encoding="utf-8")), SCOPES)
-    except (ValueError, OSError):
+        info = normalize_token(json.loads(TOKEN.read_text(encoding="utf-8")))
+        creds = Credentials.from_authorized_user_info(info, info["scopes"])
+    except (ValueError, OSError, KeyError):
         return None
-    if creds.expired and creds.refresh_token:
+    # 取り込んだばかりのトークンはアクセストークンを持たないことがある。
+    # refresh_token さえあればその場で取り直せる。
+    if not creds.valid and creds.refresh_token:
         try:
             creds.refresh(Request())
             TOKEN.write_text(creds.to_json(), encoding="utf-8")
+            TOKEN.chmod(0o600)
         except Exception:                                  # noqa: BLE001 更新できない＝要再連携
             return None
     return creds if creds.valid else None
+
+
+def creds_scopes() -> list[str]:
+    creds = credentials()
+    return list(creds.scopes or []) if creds else []
 
 
 def service():
@@ -101,9 +142,14 @@ def channel() -> dict:
     yt = service()
     if yt is None:
         return {"connected": False}
+    upload_ok = any(s.endswith("youtube.upload") or s.endswith("/youtube") for s in (creds_scopes() or []))
     try:
         items = yt.channels().list(part="snippet,statistics", mine=True).execute().get("items", [])
     except HttpError as e:
+        # youtube.readonly が無いトークンでもアップロードはできる
+        if e.status_code in (401, 403) and upload_ok:
+            return {"connected": True, "title": "(チャンネル情報なし)",
+                    "error": "チャンネル名の取得には youtube.readonly の許可が要ります"}
         return {"connected": False, "error": f"APIエラー: {e.status_code}"}
     except Exception as e:                                 # noqa: BLE001
         return {"connected": False, "error": str(e)}

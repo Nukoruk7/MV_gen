@@ -135,11 +135,54 @@ alpha 合成なら背景の明暗によらず「同じ薄さ」で乗るので�
 曲と背景イラストをアップロード → 動画を書き出し → YouTube へ投稿、までをブラウザから行うアプリです。
 `make_video.py` をそのまま呼んでいるので、動画の見た目は上のツールと同じです。
 
+## Ubuntu で動かす（いちばん簡単な手順）
+
 ```bash
-pip install -r requirements.txt
-cp .env.example .env          # 必要なら編集
-python3 -m server.app         # → http://localhost:8000
+sudo apt update
+sudo apt install -y python3-venv fonts-ipafont-gothic    # フォントは動画の文字に必要
+git clone https://github.com/nukolook7-sketch/Music.git
+cd Music
+./run.sh                                                  # → http://localhost:8000
 ```
+
+`run.sh` が仮想環境の作成・依存のインストール・`.env` の用意までやります。
+2回目以降も `./run.sh` だけで起動します。止めるときは `Ctrl+C`。
+
+ffmpeg は `imageio-ffmpeg` が同梱するので別途入れなくて構いません
+（`sudo apt install ffmpeg` で入れてあれば、そちらが優先されます）。
+
+<details><summary>手動で動かす場合</summary>
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+python3 -m server.app
+```
+</details>
+
+### 常時動かす（サーバーに置く場合）
+
+`systemd` に登録すると、再起動後も自動で立ち上がります。
+
+```bash
+sudo cp deploy/music-studio.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now music-studio
+journalctl -u music-studio -f        # ログを見る
+```
+
+ユニットファイルの `User` と `WorkingDirectory` は自分の環境に合わせて書き換えてください。
+別のPCやスマホからも開くなら `.env` に次を書きます。
+
+```
+HOST=0.0.0.0
+PUBLIC_URL=http://<サーバーのアドレス>:8000
+```
+
+認証は付いていません。外から触れる場所に置くときは
+**Tailscale や VPN、nginx の Basic 認証の内側**に入れてください。
+
 
 ## 画面
 
@@ -157,7 +200,43 @@ python3 -m server.app         # → http://localhost:8000
 曲を取り込むときにタイトルと「説明文への追記」で置き換わり、その曲の説明文として保存されます。
 投稿時はその文章がそのまま YouTube の概要欄になります。
 
-## YouTube と連携する（初回だけ）
+## YouTube の認証情報を置く
+
+置き場所は `secrets/` の下、名前は次の2つに決まっています。
+
+| ファイル | 中身 | 必須 |
+|---|---|---|
+| `secrets/client_secret.json` | Google Cloud で作った OAuth クライアント | ◯ |
+| `secrets/token.json` | 連携後のアクセス権（refresh token） | 連携すれば自動でできる |
+
+### すでにファイルを持っている場合
+
+取り込みコマンドを使うと、**中身を見て種類を判別し、正しい名前で置いて、使えるかどうか確かめます**。
+
+```bash
+python3 -m server.import_token ~/Downloads/client_secret_xxx.json
+python3 -m server.import_token ~/token.json
+python3 -m server.import_token                 # いまの状態を確認するだけ
+```
+
+古い形式のトークン（`access_token` / `scope` という名前で入っているもの）も自動で変換します。
+`client_id` や `client_secret` が入っていないトークンは、先に `client_secret.json` を
+取り込んでおくと補完されます。手で置く場合は上の表の名前で `secrets/` に入れるだけです。
+
+確認すると、許可されている範囲まで表示されます。
+
+```
+✔ トークンは有効です
+  許可されている範囲:
+    - https://www.googleapis.com/auth/youtube.upload
+    - https://www.googleapis.com/auth/youtube.readonly
+✔ チャンネル: Kotaro Sound (@kotaro-sound)
+```
+
+投稿には `youtube.upload` が必要です。`youtube.readonly` は
+チャンネル名や登録者数を表示するためだけのもので、無くても投稿はできます。
+
+### まだ無い場合（初回）
 
 1. 投稿用のGoogleアカウントで YouTube チャンネルを作る
 2. [YouTube Data API v3](https://console.cloud.google.com/apis/library/youtube.googleapis.com) を有効化
@@ -169,6 +248,9 @@ python3 -m server.app         # → http://localhost:8000
 
 以降は投稿ボタンだけで完了します（アクセス権は `secrets/token.json` に保存され、自動で更新されます）。
 公開範囲は既定で**限定公開**です。アカウントタブで変更できます。
+
+`secrets/` はチャンネルへの投稿権限そのものです。Git には入りません（`.gitignore` 済み）。
+ファイルの権限は取り込み時に自分だけが読める形（600）にしています。
 
 ## PCの容量を使わない
 
@@ -203,6 +285,9 @@ server/app.py      画面から呼ばれるAPIの入口
 server/store.py    ディスク上の保管場所（MEDIA_ROOT配下）
 server/jobs.py     動画書き出し・投稿をバックグラウンドで走らせる
 server/youtube.py  OAuth連携と動画投稿
+server/import_token.py  既存のOAuthファイルを取り込むコマンド
+run.sh             起動スクリプト（初回の用意もこれ1つ）
+deploy/            systemd のユニットファイル
 static/index.html  画面
 editor.html        動画エディタ（単体でも、アプリの中でも動く）
 make_video.py      動画の書き出し本体
