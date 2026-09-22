@@ -241,6 +241,7 @@ python3 -m server.import_token                 # いまの状態を確認する�
 | 表示される内容 | 原因と対処 |
 |---|---|
 | `(insecure_transport) OAuth 2 MUST utilize https` | `http://localhost` のコールバックが拒否されていた。**修正済み**なので `git pull` して起動し直す |
+| `(invalid_grant) Missing code verifier.` | 同意画面に送った検証値をトークン交換に引き継げていなかった。**修正済み**なので `git pull` して起動し直す |
 | `redirect_uri_mismatch` | Google Cloud の「承認済みのリダイレクト URI」に、いま開いているURLと**完全に同じ文字列**が登録されていない。`http://localhost:8000/oauth/youtube/callback` を登録する（`127.0.0.1` と `localhost` は別物として扱われる） |
 | `invalid_client` | `secrets/client_secret.json` が別のプロジェクトのもの。ダウンロードし直して `python3 -m server.import_token` で入れ直す |
 | `access_denied` | OAuth 同意画面の「テストユーザー」に自分のGoogleアカウントを追加する |

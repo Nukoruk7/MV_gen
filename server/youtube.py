@@ -33,8 +33,10 @@ SCOPES = [
 CLIENT_SECRET = store.SECRETS_ROOT / "client_secret.json"
 TOKEN = store.SECRETS_ROOT / "token.json"
 
-# 進行中の認証（state → redirect_uri）。サーバーを再起動すると消えるがやり直せばよい
-_PENDING: dict[str, str] = {}
+# 進行中の認証。state をキーに、戻り先URLと PKCE の code_verifier を覚えておく。
+# code_verifier は同意画面へ送った検証値で、トークン交換のときに同じものが要る。
+# サーバーを再起動すると消えるが、その場合は連携をやり直せばよい。
+_PENDING: dict[str, tuple[str, str | None]] = {}
 
 
 def has_client_secret() -> bool:
@@ -79,14 +81,24 @@ def start_auth(redirect_uri: str) -> str:
         include_granted_scopes="true",
         prompt="consent",
     )
-    _PENDING[state] = redirect_uri
+    _PENDING[state] = (redirect_uri, flow.code_verifier)
+    if len(_PENDING) > 8:               # 途中でやめた分が溜まらないようにする
+        for k in list(_PENDING)[:-8]:
+            _PENDING.pop(k, None)
     return url
 
 
 def finish_auth(state: str, full_url: str, fallback_redirect: str) -> None:
     """コールバックで受け取った認可コードをトークンに交換して保存する。"""
-    redirect_uri = _PENDING.pop(state, fallback_redirect)
+    pending = _PENDING.pop(state, None)
+    if pending is None:
+        raise RuntimeError("連携の途中経過が見つかりません（サーバーを再起動した可能性があります）。"
+                           "アカウント画面からやり直してください")
+    redirect_uri, code_verifier = pending
     flow = _flow(redirect_uri)
+    # 同意画面へ送ったのと同じ検証値を渡す（PKCE）。これが無いと
+    # Google は "Missing code verifier" を返す。
+    flow.code_verifier = code_verifier
     flow.fetch_token(authorization_response=full_url)
     TOKEN.write_text(flow.credentials.to_json(), encoding="utf-8")
     TOKEN.chmod(0o600)
