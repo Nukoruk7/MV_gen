@@ -1,0 +1,15 @@
+# 動画生成
+pillow
+numpy
+imageio-ffmpeg        # ffmpeg 本体を同梱（自前の ffmpeg が PATH にあればそちらを使う）
+
+# Webアプリ
+fastapi
+uvicorn[standard]
+python-multipart
+python-dotenv
+
+# YouTube 投稿
+google-api-python-client
+google-auth-oauthlib
+google-auth-httplib2

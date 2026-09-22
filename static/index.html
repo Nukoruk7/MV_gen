@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>music studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M9 18V6l10-2v11' stroke='%23c77dff' stroke-width='2' fill='none'/%3E%3Ccircle cx='6.5' cy='18' r='2.5' fill='%23c77dff'/%3E%3Ccircle cx='16.5' cy='15' r='2.5' fill='%23c77dff'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#0b0b0d; --panel:#141317; --panel-2:#1b1a20; --panel-3:#232228;
+  --line:#2a2930; --line-2:#38363f;
+  --text:#f3f2f6; --dim:#8d8b9c;
+  --signal:#c77dff; --signal-ink:#ffffff; --signal-soft:#c77dff22;
+  --grad:linear-gradient(135deg,#7c3aed,#ec4899 55%,#f59e0b);
+  --run:#5ec8ff; --done:#57d38c; --err:#ff6b6b; --idle:#7c7c8c;
+  --shadow:0 1px 0 #00000040, 0 16px 36px -16px #000000a0;
+  --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;
+}
+@media (prefers-color-scheme:light){
+  :root{
+    --bg:#f7f6fb; --panel:#ffffff; --panel-2:#f1eff9; --panel-3:#e9e6f5;
+    --line:#e2ddef; --line-2:#d1cae7;
+    --text:#201d2b; --dim:#726d85;
+    --signal:#8b3fd1; --signal-ink:#ffffff; --signal-soft:#8b3fd11a;
+    --grad:linear-gradient(135deg,#7c3aed,#db2777 55%,#ea8c00);
+    --run:#0c86c9; --done:#1f9a5a; --err:#d1403f; --idle:#8b86a0;
+    --shadow:0 1px 0 #ffffff90, 0 12px 30px -18px #4b3b7a40;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#0b0b0d; --panel:#141317; --panel-2:#1b1a20; --panel-3:#232228;
+  --line:#2a2930; --line-2:#38363f; --text:#f3f2f6; --dim:#8d8b9c;
+  --signal:#c77dff; --signal-ink:#ffffff; --signal-soft:#c77dff22;
+  --grad:linear-gradient(135deg,#7c3aed,#ec4899 55%,#f59e0b);
+  --run:#5ec8ff; --done:#57d38c; --err:#ff6b6b; --idle:#7c7c8c;
+  --shadow:0 1px 0 #00000040, 0 16px 36px -16px #000000a0;
+}
+:root[data-theme="light"]{
+  --bg:#f7f6fb; --panel:#ffffff; --panel-2:#f1eff9; --panel-3:#e9e6f5;
+  --line:#e2ddef; --line-2:#d1cae7; --text:#201d2b; --dim:#726d85;
+  --signal:#8b3fd1; --signal-ink:#ffffff; --signal-soft:#8b3fd11a;
+  --grad:linear-gradient(135deg,#7c3aed,#db2777 55%,#ea8c00);
+  --run:#0c86c9; --done:#1f9a5a; --err:#d1403f; --idle:#8b86a0;
+  --shadow:0 1px 0 #ffffff90, 0 12px 30px -18px #4b3b7a40;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg); color:var(--text); font-family:var(--sans); font-size:15px; line-height:1.5;
+  -webkit-font-smoothing:antialiased; display:flex; min-height:100vh;
+  background-image:radial-gradient(90% 60% at 15% -10%, color-mix(in srgb,var(--signal) 14%,transparent), transparent 60%)}
+button{font-family:inherit}
+.mono{font-family:var(--mono)}
+.eyebrow{font-family:var(--mono); font-size:11px; letter-spacing:.16em; text-transform:uppercase; color:var(--dim)}
+h2{font-size:15px; margin:0; font-weight:600}
+a{color:var(--signal)}
+
+/* ---- sidebar ---- */
+.sidebar{width:238px; flex:none; background:var(--panel); border-right:1px solid var(--line);
+  display:flex; flex-direction:column; position:sticky; top:0; height:100vh; padding:20px 14px 16px; z-index:20}
+.side-brand{display:flex; align-items:center; gap:11px; padding:4px 8px 22px}
+.logo{width:32px; height:32px; border-radius:10px; background:var(--grad);
+  display:grid; place-items:center; box-shadow:0 4px 16px -6px color-mix(in srgb,var(--signal) 65%, transparent); flex:none}
+.logo svg{width:17px; height:17px}
+.side-brand h1{font-size:15px; margin:0; letter-spacing:-.01em; font-weight:700}
+.side-brand .sub{font-family:var(--mono); font-size:10px; letter-spacing:.13em; color:var(--dim); text-transform:uppercase}
+nav.tabs{display:flex; flex-direction:column; gap:2px; flex:1; padding-top:6px}
+nav.tabs button{border:0; background:transparent; color:var(--dim); padding:11px 13px; border-radius:11px;
+  font-size:14px; font-weight:560; cursor:pointer; transition:.15s; display:flex; align-items:center; gap:12px; text-align:left; width:100%}
+nav.tabs button svg{width:17px; height:17px; flex:none}
+nav.tabs button:hover{color:var(--text); background:var(--panel-2)}
+nav.tabs button.on{background:var(--panel-2); color:var(--text)}
+nav.tabs button.on svg{color:var(--signal)}
+.side-foot{display:flex; flex-direction:column; gap:8px; padding-top:12px; border-top:1px solid var(--line)}
+.icon-btn{border:1px solid var(--line); background:var(--panel-2); color:var(--dim); width:100%; padding:9px;
+  border-radius:12px; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:8px; font-size:12.5px}
+.icon-btn:hover{color:var(--signal); border-color:var(--line-2)}
+@media (max-width:900px){
+  .sidebar{width:74px; padding:16px 10px}
+  .side-brand{justify-content:center; padding:4px 0 18px}
+  .side-brand .txt, nav.tabs button span, .icon-btn span{display:none}
+  nav.tabs button{justify-content:center; padding:12px}
+}
+
+main{flex:1; min-width:0}
+.wrap{max-width:1180px; margin:0 auto; padding:28px 26px 90px}
+.view{display:none}
+.view.on{display:block; animation:fade .3s ease}
+@keyframes fade{from{opacity:0; transform:translateY(4px)}to{opacity:1; transform:none}}
+
+.card{background:var(--panel); border:1px solid var(--line); border-radius:18px; box-shadow:var(--shadow)}
+.card-h{padding:16px 20px 13px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:10px}
+.card-h .step{font-family:var(--mono); font-size:12px; color:var(--signal); border:1px solid var(--line-2);
+  width:26px; height:26px; border-radius:9px; display:grid; place-items:center; background:var(--signal-soft); flex:none}
+.card-h p{margin:0; font-size:12px; color:var(--dim)}
+.card-b{padding:19px 20px 21px}
+.section-head{display:flex; align-items:center; gap:12px; margin:0 0 14px; flex-wrap:wrap}
+.section-head .eyebrow{margin-right:auto}
+
+/* ---- studio ---- */
+.studio{display:grid; grid-template-columns:1.15fr 1fr; gap:20px; align-items:start}
+@media (max-width:860px){.studio{grid-template-columns:1fr}}
+label.f{display:block; margin-bottom:15px}
+label.f .lab{display:flex; justify-content:space-between; align-items:baseline; margin-bottom:6px}
+.fieldhint{font-size:11.5px; color:var(--dim); margin:6px 2px 0; line-height:1.5}
+label.f .lab span{font-family:var(--mono); font-size:11px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim)}
+label.f .lab em{font-style:normal; font-size:11px; color:var(--dim)}
+input[type=text],input[type=number],input[type=url],textarea,select{width:100%; background:var(--panel-2); border:1px solid var(--line); border-radius:11px;
+  color:var(--text); padding:10px 13px; font-size:14px; font-family:inherit; resize:vertical; transition:.15s}
+textarea{line-height:1.55}
+select{cursor:pointer}
+input:focus,textarea:focus,select:focus{outline:none; border-color:var(--signal); box-shadow:0 0 0 3px var(--signal-soft)}
+.row{display:flex; gap:12px}
+.row>label.f{flex:1}
+.actions{display:flex; gap:10px; flex-wrap:wrap; margin-top:4px}
+.btn{border:1px solid var(--line-2); background:var(--panel-2); color:var(--text); padding:11px 18px; border-radius:99px;
+  font-size:14px; font-weight:560; cursor:pointer; display:flex; align-items:center; gap:8px; transition:.15s}
+.btn{text-decoration:none}
+.btn:hover{border-color:var(--dim)}
+.btn:disabled{opacity:.45; cursor:not-allowed}
+.btn.go{background:var(--grad); color:var(--signal-ink); border-color:transparent;
+  font-weight:680; box-shadow:0 8px 20px -8px color-mix(in srgb,var(--signal) 70%, transparent)}
+.btn.go:hover{filter:brightness(1.06)}
+.btn.sm{padding:7px 13px; font-size:12.5px; font-weight:540}
+.btn.ghost{background:transparent}
+.ref-row{display:flex; gap:8px}
+.ref-row input{flex:1}
+
+/* ---- cover pool (画像だけを作って貯めておく置き場) ---- */
+.pool-grid{display:grid; grid-template-columns:repeat(auto-fill,minmax(120px,1fr)); gap:10px; margin-top:16px}
+.poolcard{position:relative; border:1px solid var(--line); border-radius:13px; overflow:hidden; background:var(--panel-2)}
+.poolcard img{width:100%; aspect-ratio:1; object-fit:cover; display:block; background:var(--panel-3)}
+.poolcard .pp{font-size:10.5px; color:var(--dim); padding:6px 8px; line-height:1.4; max-height:2.8em; overflow:hidden}
+.poolcard .del{position:absolute; top:6px; right:6px; width:22px; height:22px; border-radius:50%; background:#00000078;
+  color:#fff; border:0; cursor:pointer; font-size:11px; line-height:1}
+.poolcard.pick{cursor:pointer; transition:.15s}
+.poolcard.pick:hover{border-color:var(--signal)}
+.pool-empty{color:var(--dim); font-size:12.5px; grid-column:1/-1}
+
+/* ---- modal (プールから画像を選ぶ) ---- */
+.modal-overlay{position:fixed; inset:0; background:#000000a0; z-index:60; display:flex; align-items:center; justify-content:center; padding:20px}
+.modal-box{background:var(--panel); border:1px solid var(--line); border-radius:18px; max-width:640px; width:100%; max-height:80vh; overflow:auto; box-shadow:var(--shadow)}
+.modal-h{display:flex; align-items:center; gap:10px; padding:14px 18px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--panel)}
+.modal-h .eyebrow{margin-right:auto}
+
+/* ---- console ---- */
+.console{background:var(--panel); border:1px solid var(--line); border-radius:18px; box-shadow:var(--shadow);
+  overflow:hidden; position:sticky; top:24px}
+.console-h{display:flex; align-items:center; gap:10px; padding:13px 18px; border-bottom:1px solid var(--line); background:var(--panel-2)}
+.console-h .eyebrow{margin-right:auto}
+.pill{font-family:var(--mono); font-size:11px; letter-spacing:.05em; padding:3px 9px; border-radius:99px;
+  border:1px solid var(--line-2); color:var(--dim); text-transform:uppercase}
+.pill.run{color:var(--run); border-color:var(--run); background:color-mix(in srgb,var(--run) 12%,transparent)}
+.pill.done{color:var(--done); border-color:var(--done); background:color-mix(in srgb,var(--done) 12%,transparent)}
+.pill.error{color:var(--err); border-color:var(--err); background:color-mix(in srgb,var(--err) 12%,transparent)}
+.pill.run::before{content:"●"; margin-right:5px; animation:blink 1s steps(2) infinite}
+@keyframes blink{50%{opacity:.25}}
+.log{font-family:var(--mono); font-size:12.5px; line-height:1.75; padding:16px 18px; height:430px; overflow:auto; white-space:pre-wrap; word-break:break-word}
+.log .l.head{color:var(--signal)} .log .l.ok{color:var(--done)} .log .l.bad{color:var(--err)} .log .l.meta{color:var(--dim)}
+.log-empty{color:var(--dim); display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; gap:12px; text-align:center}
+.log-empty svg{width:34px; height:34px; opacity:.5}
+
+/* ---- library ---- */
+.count{font-family:var(--mono); font-size:12px; color:var(--dim); background:var(--panel-2); border:1px solid var(--line); padding:4px 10px; border-radius:99px}
+.grid{display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:16px}
+.track{background:var(--panel); border:1px solid var(--line); border-radius:18px; overflow:hidden; box-shadow:var(--shadow); display:flex; flex-direction:column}
+.track .top{display:flex; gap:13px; padding:14px}
+.cover{width:70px; height:70px; border-radius:12px; object-fit:cover; background:var(--panel-3); flex:none;
+  border:1px solid var(--line); display:grid; place-items:center; color:var(--dim)}
+.cover svg{width:24px;height:24px}
+.track .meta{min-width:0; flex:1}
+.track .meta h3{margin:0 0 4px; font-size:14.5px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.track .meta .pr{font-size:12px; color:var(--dim); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden}
+.stage{display:inline-flex; align-items:center; gap:6px; font-family:var(--mono); font-size:10.5px; letter-spacing:.08em;
+  text-transform:uppercase; padding:3px 8px; border-radius:99px; border:1px solid var(--line-2); color:var(--dim); margin-top:7px; margin-right:5px}
+.stage b{width:6px; height:6px; border-radius:50%; background:currentColor}
+.stage.assets{color:var(--run)} .stage.video{color:var(--signal)} .stage.uploaded{color:var(--done)}
+.track audio{margin:0 14px; width:calc(100% - 28px); height:34px}
+.steps{display:flex; padding:12px 14px; gap:6px; border-top:1px solid var(--line); margin-top:auto; flex-wrap:wrap; align-items:center}
+.stepdot{display:flex; align-items:center; gap:5px; font-family:var(--mono); font-size:10px; color:var(--dim); text-transform:uppercase; letter-spacing:.05em}
+.stepdot i{width:8px; height:8px; border-radius:2px; background:var(--line-2)}
+.stepdot.have i{background:var(--done)}
+.spacer{flex:1}
+#editor-frame{display:block; width:100%; height:calc(100vh - 128px); min-height:640px; border:1px solid var(--line);
+  border-radius:18px; background:#0d0f15}
+.link{color:var(--signal); text-decoration:none; font-size:12.5px; font-family:var(--mono); display:inline-flex; align-items:center; gap:5px}
+.link:hover{text-decoration:underline}
+.track .do{display:flex; gap:6px; padding:0 14px 14px; flex-wrap:wrap}
+.del{margin-left:auto; color:var(--dim); border:1px solid var(--line); background:transparent; border-radius:99px; width:30px; height:30px; cursor:pointer}
+.del:hover{color:var(--err); border-color:var(--err)}
+
+.empty{text-align:center; padding:60px 20px; color:var(--dim)}
+.empty svg{width:44px; height:44px; opacity:.4; margin-bottom:12px}
+.empty h3{color:var(--text); font-weight:600; margin:0 0 6px}
+
+/* ---- prompts tab ---- */
+.two-col{display:grid; grid-template-columns:1fr 1fr; gap:20px; align-items:start}
+@media (max-width:820px){.two-col{grid-template-columns:1fr}}
+.preset{border:1px solid var(--line); border-radius:14px; background:var(--panel); padding:14px 16px; margin-bottom:12px}
+.preset h4{margin:0 0 3px; font-size:14px; font-weight:600}
+.preset .pp{font-size:12.5px; color:var(--dim); margin:4px 0 8px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden}
+.tags{display:flex; gap:6px; flex-wrap:wrap; margin:8px 0}
+.tag{font-family:var(--mono); font-size:11px; padding:3px 9px; border-radius:99px; background:var(--panel-2); border:1px solid var(--line); color:var(--dim); cursor:pointer}
+.tag:hover{border-color:var(--signal); color:var(--signal)}
+.tag b{color:var(--signal); font-weight:700; margin-left:4px}
+.hist{border:1px solid var(--line); border-radius:14px; background:var(--panel); padding:13px 15px; margin-bottom:10px; display:flex; gap:12px; align-items:flex-start}
+.hist .hmeta{min-width:0; flex:1}
+.hist h4{margin:0 0 3px; font-size:13.5px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.hist .hp{font-size:12px; color:var(--dim); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden}
+.hist .date{font-family:var(--mono); font-size:10.5px; color:var(--idle); margin-top:5px}
+
+/* ---- account tab ---- */
+.acct-grid{display:grid; grid-template-columns:1fr 1fr; gap:18px; align-items:start}
+@media (max-width:820px){.acct-grid{grid-template-columns:1fr}}
+.kv{display:flex; justify-content:space-between; font-size:13px; padding:7px 0; border-top:1px solid var(--line)}
+.kv span{color:var(--dim)}
+.kv b{font-family:var(--mono); font-weight:600; font-size:12.5px}
+.badge{font-family:var(--mono); font-size:11px; padding:4px 10px; border-radius:99px; letter-spacing:.03em; white-space:nowrap}
+.badge.ok{color:var(--done); background:color-mix(in srgb,var(--done) 13%,transparent); border:1px solid var(--done)}
+.badge.no{color:var(--err); background:color-mix(in srgb,var(--err) 13%,transparent); border:1px solid var(--err)}
+.steps-guide{counter-reset:s; margin:6px 0 0; padding:0; list-style:none}
+.steps-guide li{counter-increment:s; position:relative; padding:9px 0 9px 34px; border-top:1px solid var(--line); font-size:13px; color:var(--text)}
+.steps-guide li::before{content:counter(s); position:absolute; left:0; top:8px; width:22px; height:22px; border-radius:8px;
+  background:var(--signal-soft); border:1px solid var(--line-2); color:var(--signal); font-family:var(--mono); font-size:11px; display:grid; place-items:center}
+.steps-guide li b{font-weight:600}
+.note{margin-top:14px; padding:13px 16px; border-radius:13px; border:1px dashed var(--line-2); background:var(--panel-2); font-size:12.5px; color:var(--dim); line-height:1.6}
+.note code{font-family:var(--mono); color:var(--signal); background:var(--signal-soft); padding:1px 6px; border-radius:5px; font-size:11.5px}
+.chan{display:flex; align-items:center; gap:12px; padding:10px 0}
+.chan .av{width:44px; height:44px; border-radius:50%; background:var(--panel-3); border:1px solid var(--line); display:grid; place-items:center; color:var(--dim); flex:none}
+.chan .cinfo strong{display:block; font-size:14px}
+.chan .cinfo span{font-size:12px; color:var(--dim); font-family:var(--mono)}
+
+/* toast */
+#toast{position:fixed; bottom:24px; left:calc(50% + 119px); transform:translateX(-50%) translateY(20px); z-index:50; background:var(--panel);
+  border:1px solid var(--line-2); color:var(--text); padding:12px 18px; border-radius:14px; box-shadow:0 16px 40px -12px #00000070;
+  font-size:13.5px; opacity:0; pointer-events:none; transition:.28s; display:flex; gap:9px; align-items:center; max-width:90vw}
+#toast.show{opacity:1; transform:translateX(-50%) translateY(0)}
+#toast.err{border-color:var(--err); color:var(--err)}
+.sp{width:14px; height:14px; border:2px solid var(--signal-soft); border-top-color:var(--signal); border-radius:50%; animation:spin .7s linear infinite; flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (max-width:900px){#toast{left:50%}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important; transition:none!important}}
+</style>
+</head>
+<body>
+<aside class="sidebar">
+  <div class="side-brand">
+    <div class="logo"><svg viewBox="0 0 24 24" fill="none"><path d="M9 18V6l10-2v11" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6.5" cy="18" r="2.5" fill="#fff"/><circle cx="16.5" cy="15" r="2.5" fill="#fff"/></svg></div>
+    <div class="txt"><h1>music studio</h1><div class="sub">generate · render · publish</div></div>
+  </div>
+  <nav class="tabs" id="tabs">
+    <button data-v="studio" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg><span>スタジオ</span></button>
+    <button data-v="library"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6"/></svg><span>ライブラリ</span></button>
+    <button data-v="editor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="9" stroke-dasharray="2 3.2"/></svg><span>動画エディタ</span></button>
+    <button data-v="prompts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9h14M5 15h14M10 4L8 20M16 4l-2 16"/></svg><span>プロンプト</span></button>
+    <button data-v="account"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.4"/><path d="M4.8 20c1.6-4.2 5-6.4 7.2-6.4s5.6 2.2 7.2 6.4"/></svg><span>アカウント</span></button>
+  </nav>
+  <div class="side-foot">
+    <button class="icon-btn" id="theme" title="テーマ切替"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"/></svg><span>テーマ切替</span></button>
+  </div>
+</aside>
+
+<main>
+<div class="wrap">
+  <!-- ============ STUDIO ============ -->
+  <section class="view on" id="v-studio">
+    <div class="studio">
+      <div class="card" id="studio-card">
+        <div class="card-h"><div class="step">♪</div><div><h2>楽曲を取り込む</h2><p>Suno公式サイト（Proプラン・モデルv6など）で作曲して mp3 でダウンロードした曲と、別途用意したカバー画像をアップロードしてライブラリに追加します</p></div></div>
+        <div class="card-b">
+          <label class="f"><div class="lab"><span>タイトル</span><em>必須 · 動画名になります</em></div>
+            <input type="text" id="f-title" placeholder="Rainy Night Lofi"></label>
+
+          <label class="f"><div class="lab"><span>サブタイトル</span><em>任意 · 動画の曲名の下に載る作者クレジットなど</em></div>
+            <input type="text" id="f-subtitle" placeholder="Music by AI × Kotaro"></label>
+
+          <label class="f"><div class="lab"><span>楽曲ファイル</span><em>必須 · mp3</em></div>
+            <div class="ref-row">
+              <input type="text" id="f-mp3-name" placeholder="ファイルが選択されていません" disabled>
+              <button class="btn sm ghost" id="f-mp3-pick" type="button">ファイルを選択</button>
+            </div>
+          </label>
+          <label class="f"><div class="lab"><span>カバー画像</span><em>任意 · あとからでも追加できます</em></div>
+            <div class="ref-row">
+              <input type="text" id="f-cover-name" placeholder="ファイルが選択されていません" disabled>
+              <button class="btn sm ghost" id="f-cover-pick" type="button">ファイルを選択</button>
+            </div>
+          </label>
+          <label class="f"><div class="lab"><span>説明文への追記</span><em>任意 · この曲だけのメモ</em></div>
+            <textarea id="f-note" rows="2" placeholder="この曲についてのひとこと（空欄でもテンプレートのみで投稿されます）"></textarea>
+            <div class="fieldhint">プロンプトタブの「説明文テンプレート」の [NOTE] にここの内容が挿入されます（[TITLE] はタイトルに置き換わります）。</div></label>
+          <label class="f"><div class="lab"><span>タグ</span><em>任意 · カンマ区切り</em></div>
+            <input type="text" id="f-tags" placeholder="lofi, chill, study music, relax"></label>
+          <div class="actions">
+            <button class="btn go" id="run-import"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 4v16M4 12h16"/></svg>ライブラリに追加</button>
+          </div>
+        </div>
+      </div>
+      <div class="console">
+        <div class="console-h"><div class="eyebrow">console</div><span class="pill" id="jstatus">idle</span>
+          <button class="btn sm ghost" id="job-cancel" style="display:none">中止</button></div>
+        <div class="log" id="log">
+          <div class="log-empty">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M7 9l3 2-3 2M13 13h4"/></svg>
+            <div>ライブラリで動画化・YouTube投稿を始めると、ここに進捗が流れます。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:20px">
+      <div class="card-h"><div class="step">▦</div><div><h2>カバー画像プール</h2>
+        <p>手持ちの画像を貯めておき、ライブラリの各トラックで「プールから選ぶ」→ 動画作成・投稿へ進めます</p></div></div>
+      <div class="card-b">
+        <div class="actions">
+          <button class="btn go" id="cover-pick" type="button"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 4v16M4 12h16"/></svg>画像をアップロード</button>
+        </div>
+        <div class="pool-grid" id="cover-pool"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ LIBRARY ============ -->
+  <section class="view" id="v-library">
+    <div class="section-head"><div class="eyebrow">library · 生成した音楽</div><span class="count" id="lib-count">—</span>
+      <button class="btn sm ghost" id="refresh"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 11-2.6-6.4M21 3v6h-6"/></svg>更新</button></div>
+    <div class="grid" id="grid"></div>
+  </section>
+
+  <!-- ============ VIDEO EDITOR ============ -->
+  <section class="view" id="v-editor">
+    <iframe id="editor-frame" title="動画エディタ"></iframe>
+  </section>
+
+  <!-- ============ PROMPTS ============ -->
+  <section class="view" id="v-prompts">
+    <div class="card" style="margin-bottom:20px">
+      <div class="card-h"><div class="step">▤</div><div><h2>説明文テンプレート</h2><p>YouTube投稿の定型文。[TITLE] はタイトル、[NOTE] はスタジオで入力した追記に置き換わります</p></div></div>
+      <div class="card-b">
+        <textarea id="f-desc-template" rows="10" style="font-family:var(--mono); font-size:13px"></textarea>
+        <div class="actions"><button class="btn go" id="save-desc-template">テンプレートを保存</button></div>
+      </div>
+    </div>
+    <div class="two-col">
+      <div>
+        <div class="section-head"><div class="eyebrow">presets · 定番プリセット</div>
+          <button class="btn sm ghost" id="add-preset">＋ 新規プリセット</button></div>
+        <div id="preset-list"></div>
+      </div>
+      <div>
+        <div class="section-head"><div class="eyebrow">tags · よく使うタグ</div></div>
+        <div class="card"><div class="card-b"><div class="tags" id="tagcloud"></div></div></div>
+        <div class="section-head" style="margin-top:22px"><div class="eyebrow">history · 過去のプロンプト</div></div>
+        <div id="hist-list"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ ACCOUNT ============ -->
+  <section class="view" id="v-account">
+    <div class="card" style="margin-bottom:18px">
+      <div class="card-h"><div class="step">↗</div><div><h2>よく使う場所</h2>
+        <p>作曲・投稿・コードのページをここから開けます</p></div></div>
+      <div class="card-b"><div class="actions" id="links-body"></div></div>
+    </div>
+    <div class="acct-grid">
+      <!-- YouTube / Google -->
+      <div class="card"><div class="card-h"><div class="step">▶</div><div><h2>YouTube / Google</h2><p>投稿先アカウント</p></div>
+        <div style="margin-left:auto;display:flex;gap:8px">
+          <a class="btn sm ghost" id="yt-open" target="_blank" rel="noopener" title="YouTube を開く">スタジオ ↗</a>
+          <button class="btn sm ghost" id="acct-refresh">更新</button></div></div>
+        <div class="card-b" id="yt-body"></div>
+      </div>
+      <!-- 環境 -->
+      <div class="card"><div class="card-h"><div class="step">⚙</div><div><h2>環境</h2><p>動画化ツールと設定</p></div></div>
+        <div class="card-b" id="env-body"></div>
+      </div>
+    </div>
+  </section>
+</div>
+</main>
+
+<div id="toast"></div>
+<input type="file" id="coverfile" accept="image/*" style="display:none">
+<input type="file" id="f-mp3-file" accept="audio/mpeg,.mp3" style="display:none">
+<input type="file" id="f-cover-file" accept="image/*" style="display:none">
+<input type="file" id="pool-cover-file" accept="image/*" style="display:none">
+
+<div id="pool-modal" class="modal-overlay" style="display:none">
+  <div class="modal-box">
+    <div class="modal-h"><span class="eyebrow">カバー画像プールから選択</span><button class="icon-btn" id="pool-modal-close" style="width:30px;padding:0">✕</button></div>
+    <div class="pool-grid" id="pool-modal-grid" style="padding:16px 18px"></div>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const api = async (url, opt) => {
+  const r = await fetch(url, opt); const j = await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(j.error || ('HTTP '+r.status)); return j;
+};
+const esc = s => (s||'').replace(/[<>&]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[c]));
+const toast = (msg, err) => {
+  const t = $('#toast'); t.className = err ? 'err show' : 'show';
+  t.innerHTML = (err?'⚠ ':'✓ ')+msg; clearTimeout(t._t); t._t = setTimeout(()=>t.className='', 3200);
+};
+const ago = ts => { const d=(Date.now()/1000-ts); if(d<3600)return Math.max(1,d/60|0)+'分前';
+  if(d<86400)return (d/3600|0)+'時間前'; return (d/86400|0)+'日前'; };
+
+/* theme */
+const root = document.documentElement;
+if(localStorage.getItem('theme')) root.setAttribute('data-theme', localStorage.getItem('theme'));
+$('#theme').onclick = () => { const cur = root.getAttribute('data-theme') || (matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');
+  const n = cur==='dark'?'light':'dark'; root.setAttribute('data-theme', n); localStorage.setItem('theme', n); };
+
+/* tabs */
+$('#tabs').onclick = e => { const b = e.target.closest('button'); if(!b) return;
+  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on', x===b));
+  document.querySelectorAll('.view').forEach(v=>v.classList.toggle('on', v.id==='v-'+b.dataset.v));
+  if(b.dataset.v==='library') loadTracks();
+  if(b.dataset.v==='prompts'){ loadPrompts(); loadDescTemplate(); }
+  if(b.dataset.v==='account') loadAccount();
+  if(b.dataset.v==='editor') showEditor();
+};
+
+/* ---------- 動画エディタ(editor.html を iframe で表示。保存した brand.json が以後の動画作成に使われる) ---------- */
+let _editorSlug = '';
+function showEditor(){
+  const f = $('#editor-frame');
+  if(!f.getAttribute('src')) f.src = '/static/editor.html' + (_editorSlug ? '?slug='+encodeURIComponent(_editorSlug) : '');
+  else f.contentWindow.postMessage({type:'refresh', slug:_editorSlug}, location.origin);  // 曲一覧を最新にする
+  _editorSlug = '';
+}
+window.openInEditor = slug => { _editorSlug = slug; $('#tabs button[data-v="editor"]').click(); };
+
+/* ---------- 説明文テンプレート([TITLE]/[NOTE] を差し込む定型文) ---------- */
+let DESC_TEMPLATE = '';
+const fillTemplate = (tpl, vars) => Object.entries(vars).reduce((s,[k,v]) => s.split(k).join(v), tpl);
+async function loadDescTemplate(){
+  try{ DESC_TEMPLATE = (await api('/api/description-template')).template; }catch(e){ DESC_TEMPLATE=''; }
+  $('#f-desc-template').value = DESC_TEMPLATE;
+}
+$('#save-desc-template').onclick = async () => {
+  const template = $('#f-desc-template').value;
+  try{ await api('/api/description-template',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({template})});
+    DESC_TEMPLATE = template; toast('テンプレートを保存しました'); }
+  catch(e){ toast(e.message,true); } };
+
+/* ---------- 楽曲の取り込み(Suno公式サイト等で作った mp3 + カバー画像) ---------- */
+let _mp3File=null, _coverFile=null;
+$('#f-mp3-pick').onclick = () => $('#f-mp3-file').click();
+$('#f-mp3-file').onchange = e => { _mp3File=e.target.files[0]||null; $('#f-mp3-name').value=_mp3File?_mp3File.name:''; };
+$('#f-cover-pick').onclick = () => $('#f-cover-file').click();
+$('#f-cover-file').onchange = e => { _coverFile=e.target.files[0]||null; $('#f-cover-name').value=_coverFile?_coverFile.name:''; };
+$('#run-import').onclick = async () => {
+  const title = $('#f-title').value.trim();
+  if(!title){ toast('タイトルを入力してください', true); return; }
+  if(!_mp3File){ toast('mp3 ファイルを選択してください', true); return; }
+  const description = fillTemplate(DESC_TEMPLATE, {'[TITLE]': title, '[NOTE]': $('#f-note').value.trim()});
+  const fd = new FormData();
+  fd.append('title', title); fd.append('subtitle', $('#f-subtitle').value); fd.append('file', _mp3File);
+  if(_coverFile) fd.append('cover', _coverFile);
+  fd.append('description', description);
+  fd.append('tags', $('#f-tags').value);
+  $('#run-import').disabled = true;
+  toast('アップロード中…');
+  try{
+    const r = await api('/api/tracks', {method:'POST', body:fd});
+    toast(r.warning || 'ライブラリに追加しました', !!r.warning);
+    $('#f-title').value=''; $('#f-subtitle').value=''; $('#f-note').value=''; $('#f-tags').value='';
+    _mp3File=null; _coverFile=null; $('#f-mp3-name').value=''; $('#f-cover-name').value='';
+    $('#tabs button[data-v="library"]').click();
+  }catch(e){ toast(e.message, true); }
+  finally{ $('#run-import').disabled = false; }
+};
+
+/* ---------- カバー画像プール(手持ちの画像を貯めておき、あとでトラックに合成する) ---------- */
+async function loadCovers(){
+  let cs; try{ cs = await api('/api/covers'); }catch(e){ return; }
+  $('#cover-pool').innerHTML = cs.length ? cs.map(c=>`
+    <div class="poolcard"><img src="/media/_covers/${c.id}/cover.png?ts=${c.created}">
+      <button class="del" title="削除" onclick="delCover('${c.id}')">✕</button></div>`).join('')
+    : '<div class="pool-empty">まだありません。画像をアップロードしてください。</div>';
+}
+window.delCover = async id => { if(!confirm('このカバー画像を削除しますか？')) return;
+  try{ await api('/api/covers/'+id,{method:'DELETE'}); toast('削除しました'); loadCovers(); }catch(e){ toast(e.message,true); } };
+$('#cover-pick').onclick = () => $('#pool-cover-file').click();
+$('#pool-cover-file').onchange = async e => {
+  const f = e.target.files[0]; if(!f) return;
+  const fd = new FormData(); fd.append('file', f);
+  toast('アップロード中…');
+  try{ await api('/api/covers/upload',{method:'POST',body:fd}); toast('プールに追加しました'); loadCovers(); }
+  catch(err){ toast(err.message,true); }
+  finally{ e.target.value=''; } };
+
+/* ---------- ライブラリのトラックにプール画像を合成(組み合わせステップ) ---------- */
+let _pickerSlug = null;
+window.pickFromPool = async s => {
+  let cs; try{ cs = await api('/api/covers'); }catch(e){ toast(e.message,true); return; }
+  if(!cs.length){ toast('プールに画像がありません。スタジオで先にカバー画像をアップロードしてください', true); return; }
+  _pickerSlug = s;
+  $('#pool-modal-grid').innerHTML = cs.map(c=>`
+    <div class="poolcard pick" onclick="choosePoolCover('${c.id}')"><img src="/media/_covers/${c.id}/cover.png?ts=${c.created}"></div>`).join('');
+  $('#pool-modal').style.display = 'flex';
+};
+window.choosePoolCover = async id => {
+  $('#pool-modal').style.display = 'none';
+  const slug = _pickerSlug; if(!slug) return;
+  toast('カバー画像を設定中…');
+  try{ await api(`/api/tracks/${slug}/cover-from-pool`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cover_id:id})});
+    toast('カバー画像を設定しました'); loadTracks(); }
+  catch(e){ toast(e.message,true); } };
+$('#pool-modal-close').onclick = () => { $('#pool-modal').style.display = 'none'; };
+$('#pool-modal').addEventListener('click', e => { if(e.target.id==='pool-modal') $('#pool-modal').style.display='none'; });
+
+/* ---------- job / console(動画化・YouTube投稿の進捗) ---------- */
+const logBox = $('#log');
+const classify = l => /^===/.test(l)?'head' : /^✔|完了|保存|完成/.test(l)?'ok'
+  : /^✖|エラー|Error|Traceback|Timeout/.test(l)?'bad' : /^\[/.test(l)?'meta':'';
+function renderLog(lines){ logBox.innerHTML = lines.map(l=>`<div class="l ${classify(l)}">${esc(l)}</div>`).join(''); logBox.scrollTop = logBox.scrollHeight; }
+function setStatus(s){ const p=$('#jstatus'); const m={running:['run','実行中'],done:['done','完了'],error:['error','エラー'],cancelled:['','中止済み'],idle:['','idle']};
+  const [c,t]=m[s]||['','idle']; p.className='pill '+c; p.textContent=t; }
+let poll=null, curJobId=null;
+async function watch(id){ clearInterval(poll); curJobId=id; setStatus('running'); $('#job-cancel').style.display='';  $('#job-cancel').disabled=false; $('#job-cancel').textContent='中止';
+  poll=setInterval(async()=>{ let j; try{ j=await api('/api/jobs/'+id); }catch(e){return;}
+    renderLog(j.logs);
+    if(j.status!=='running'){ clearInterval(poll); curJobId=null; setStatus(j.status); $('#job-cancel').style.display='none'; loadTracks();
+      const msg = j.status==='done'?'完了しました' : j.status==='cancelled'?'ジョブを中止しました' : 'ジョブがエラーで停止しました';
+      toast(msg, j.status==='error'); }
+  },1200); }
+$('#job-cancel').onclick = async () => { if(!curJobId) return;
+  $('#job-cancel').disabled=true; $('#job-cancel').textContent='中止中…';
+  try{ await api('/api/jobs/'+curJobId+'/cancel',{method:'POST'}); toast('中止を要求しました'); }
+  catch(e){ toast(e.message,true); $('#job-cancel').disabled=false; $('#job-cancel').textContent='中止'; } };
+
+/* ---------- プロンプトをクリップボードにコピー(Suno公式サイトに貼る用) ---------- */
+window.copyPromptObj = async p => {
+  const text = [p.music_prompt, p.style].filter(Boolean).join(' | ');
+  try{ await navigator.clipboard.writeText(text); toast('プロンプトをコピーしました'); }
+  catch(e){ toast('コピーに失敗しました', true); }
+};
+
+/* ---------- presets(Suno公式サイトで手動作曲する際の参考プロンプト集) ---------- */
+$('#add-preset').onclick = async () => {
+  const name = prompt('プリセット名'); if(!name) return;
+  const music_prompt = prompt('音楽プロンプト（Sunoに貼るスタイル指示）') || '';
+  const style = prompt('スタイルタグ（任意）') || '';
+  const tagsStr = prompt('タグ（カンマ区切り・任意）') || '';
+  try{
+    await api('/api/presets',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({name, music_prompt, style, tags: tagsStr.split(',').map(s=>s.trim()).filter(Boolean)})});
+    toast('プリセットを保存しました'); loadPrompts();
+  }catch(e){ toast(e.message,true); }
+};
+window.delPreset = async id => { if(!confirm('このプリセットを削除しますか？')) return;
+  await api('/api/presets/'+id,{method:'DELETE'}); toast('削除しました'); loadPrompts(); };
+
+/* ---------- prompts tab ---------- */
+async function loadPrompts(){
+  const [presets, hist] = await Promise.all([api('/api/presets'), api('/api/history')]);
+  $('#preset-list').innerHTML = presets.length ? presets.map(p=>`
+    <div class="preset"><h4>${esc(p.name)}</h4>
+      <div class="pp">${esc(p.music_prompt||'—')}</div>
+      <div class="tags">${(p.tags||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join('')}</div>
+      <div class="actions"><button class="btn sm" onclick='copyPromptObj(${JSON.stringify(p).replace(/'/g,"&#39;")})'>プロンプトをコピー</button>
+        <button class="btn sm ghost" onclick="delPreset('${p.id}')">削除</button></div></div>`).join('')
+    : `<div class="empty"><h3>プリセットなし</h3><div>「＋新規プリセット」から、Sunoに貼るスタイル指示を貯められます。</div></div>`;
+  $('#tagcloud').innerHTML = hist.tags.length ? hist.tags.map(t=>
+    `<span class="tag" onclick="addTag('${esc(t.tag)}')">${esc(t.tag)}<b>${t.count}</b></span>`).join('')
+    : '<span style="color:var(--dim);font-size:13px">トラックにタグを付けると集計されます。</span>';
+  $('#hist-list').innerHTML = hist.prompts.length ? hist.prompts.map(h=>`
+    <div class="hist"><div class="hmeta"><h4>${esc(h.title)}</h4>
+      <div class="hp">${esc(h.music_prompt||'—')}</div><div class="date">${ago(h.updated)}</div></div>
+      ${h.music_prompt?`<button class="btn sm" onclick='copyPromptObj(${JSON.stringify(h).replace(/'/g,"&#39;")})'>コピー</button>`:''}</div>`).join('')
+    : `<div class="empty"><h3>履歴なし</h3><div>取り込んだ曲の情報が自動でここに残ります。</div></div>`;
+}
+window.addTag = t => { const cur=$('#f-tags').value.split(',').map(s=>s.trim()).filter(Boolean);
+  if(!cur.includes(t)) cur.push(t); $('#f-tags').value=cur.join(', ');
+  $('#tabs button[data-v="studio"]').click(); toast('タグ「'+t+'」を追加しました'); };
+
+/* ---------- library ---------- */
+const stageLabel = {empty:'空',music:'音楽のみ',assets:'画像あり',video:'動画完成',uploaded:'投稿済み'};
+async function loadTracks(){ let ts; try{ ts=await api('/api/tracks'); }catch(e){ return; }
+  $('#lib-count').textContent = ts.length+' 件';
+  $('#grid').innerHTML = ts.length ? ts.map(card).join('') : `<div class="empty" style="grid-column:1/-1">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+    <h3>まだ作品がありません</h3><div>スタジオで mp3 をアップロードして、最初のトラックを追加しましょう。</div></div>`; }
+function card(t){
+  const cover = t.has_cover ? `<img class="cover" src="/media/${t.slug}/cover.png?ts=${t.updated}">`
+    : `<div class="cover"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="M21 15l-5-5L5 21"/></svg></div>`;
+  const audio = t.files.music ? `<audio controls preload="none" src="/media/${t.slug}/${t.files.music}"></audio>` : '';
+  const dots = [['音楽',t.has_music],['画像',t.has_cover],['動画',t.has_video],['投稿',!!t.youtube_url]]
+    .map(([n,h])=>`<span class="stepdot ${h?'have':''}"><i></i>${n}</span>`).join('');
+  const acts=[];
+  if(t.has_music) acts.push(`<button class="btn sm ghost" onclick="pickCover('${t.slug}')">${t.has_cover?'画像を差替':'画像をアップロード'}</button>`);
+  if(t.has_music) acts.push(`<button class="btn sm ghost" onclick="pickFromPool('${t.slug}')">プールから選ぶ</button>`);
+  if(t.has_music && t.has_cover){
+    acts.push(`<button class="btn sm ghost" onclick="openInEditor('${t.slug}')">見た目を調整</button>`);
+    acts.push(`<button class="btn sm" onclick="stepVideo('${t.slug}')">${t.has_video?'動画を作り直す':'動画を作成'}</button>`);
+  }
+  if(t.has_video && !t.youtube_url) acts.push(`<button class="btn sm go" onclick="stepUpload('${t.slug}')">YouTubeへ投稿</button>`);
+  const yt = t.youtube_url ? `<a class="link" href="${t.youtube_url}" target="_blank">▶ YouTube</a>` : '';
+  const vid = t.files.video ? `<a class="link" href="/media/${t.slug}/${t.files.video}" target="_blank">動画</a>` : '';
+  return `<div class="track"><div class="top">${cover}<div class="meta"><h3>${esc(t.title)}</h3>
+    <div class="pr">${esc(t.subtitle||t.music_prompt||t.style||'—')}</div>
+    <span class="stage ${t.stage}"><b></b>${stageLabel[t.stage]||t.stage}</span></div></div>${audio}
+    <div class="steps">${dots}<span class="spacer"></span>${vid}${yt}</div>
+    <div class="do">${acts.join('')}<button class="del" title="削除" onclick="delTrack('${t.slug}')">✕</button></div></div>`;
+}
+async function stepFor(url, slug, verb, extra){ toast(verb+'を開始しました…');
+  try{ const r=await api(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({slug, ...(extra||{})})});
+    $('#tabs button[data-v="studio"]').click(); watch(r.job_id); }catch(e){ toast(e.message,true); } }
+window.stepVideo = s => stepFor('/api/generate/video', s, '動画作成');
+window.stepUpload = s => stepFor('/api/upload', s, 'YouTube投稿');
+
+/* ---------- manual cover upload(ライブラリの各トラックへ直接アップロード) ---------- */
+let _coverSlug=null;
+window.pickCover = s => { _coverSlug=s; $('#coverfile').value=''; $('#coverfile').click(); };
+$('#coverfile').onchange = async e => {
+  const f=e.target.files[0]; if(!f||!_coverSlug) return;
+  const fd=new FormData(); fd.append('slug',_coverSlug); fd.append('file',f);
+  toast('カバー画像をアップロード中…');
+  try{ await api('/api/cover',{method:'POST',body:fd}); toast('カバー画像を設定しました'); loadTracks(); }
+  catch(err){ toast(err.message,true); } };
+window.delTrack = async s => { if(!confirm(s+' を削除しますか？（生成物ごと消えます）')) return;
+  await api('/api/tracks/'+s,{method:'DELETE'}); toast('削除しました'); loadTracks(); };
+$('#refresh').onclick = loadTracks;
+
+/* ---------- account tab ---------- */
+$('#acct-refresh').onclick = loadAccount;
+async function loadAccount(){
+  let a; try{ a = await api('/api/accounts'); }catch(e){ toast(e.message,true); return; }
+  const y = a.youtube, ch = y.channel||{}, l = a.links||{}, st = a.storage||{};
+  const chUrl = ch.custom_url ? 'https://www.youtube.com/'+ch.custom_url
+    : ch.channel_id ? 'https://www.youtube.com/channel/'+ch.channel_id : 'https://www.youtube.com';
+  $('#yt-open').href = chUrl;
+  $('#yt-open').textContent = ch.connected ? 'チャンネル ↗' : 'YouTube ↗';
+
+  /* よく使う場所 */
+  $('#links-body').innerHTML = [
+    ['Suno で作曲', l.suno],
+    ['自分のチャンネル', chUrl],
+    ['YouTube Studio', l.youtube_studio],
+    ['GitHub リポジトリ', l.github],
+  ].map(([t,u]) => `<a class="btn" href="${u}" target="_blank" rel="noopener">${t} ↗</a>`).join('');
+
+  /* YouTube 連携 */
+  if(ch.connected){
+    $('#yt-body').innerHTML = `
+      <div class="chan"><div class="av"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 12a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0"/></svg></div>
+        <div class="cinfo"><strong>${esc(ch.title||'(不明)')}</strong>
+          <span>${ch.subscribers?Number(ch.subscribers).toLocaleString()+' 登録者 · ':''}${ch.videos||0} 本の動画</span></div>
+        <span class="badge ok" style="margin-left:auto">接続済み</span></div>
+      ${ch.custom_url?`<div class="kv"><span>チャンネル</span><b>${esc(ch.custom_url)}</b></div>`:''}
+      <div class="kv"><span>投稿の公開範囲</span>
+        <select id="yt-privacy" style="width:auto;padding:4px 10px;font-size:12.5px">
+          ${['unlisted','private','public'].map(v=>`<option value="${v}" ${v===y.privacy?'selected':''}>${({unlisted:'限定公開',private:'非公開',public:'公開'})[v]}</option>`).join('')}
+        </select></div>
+      <div class="actions" style="margin-top:14px">
+        <button class="btn sm ghost" id="yt-disconnect">連携を解除</button></div>`;
+    $('#yt-privacy').onchange = async e => {
+      try{ await api('/api/accounts/privacy',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({privacy:e.target.value})}); toast('公開範囲を変更しました'); }
+      catch(err){ toast(err.message,true); } };
+    $('#yt-disconnect').onclick = async () => {
+      if(!confirm('YouTube との連携を解除しますか？')) return;
+      try{ await api('/api/youtube/disconnect',{method:'POST'}); toast('解除しました'); loadAccount(); }
+      catch(err){ toast(err.message,true); } };
+  } else {
+    const ready = y.client_secret;
+    $('#yt-body').innerHTML = `
+      <div style="display:flex;align-items:center;gap:10px">
+        <span class="badge no">未接続</span>
+        ${ch.error?`<span style="font-size:12px;color:var(--dim)">${esc(ch.error)}</span>`:''}</div>
+      ${ready ? `<div class="actions" style="margin-top:14px">
+          <button class="btn go" id="yt-connect">YouTube と連携する</button></div>
+        <div class="note">ボタンを押すとGoogleの同意画面が開きます。許可すると、以降の投稿は自動で行えます。</div>`
+      : `<p style="font-size:13px;color:var(--dim);margin:10px 0 4px">
+           投稿するには、Google Cloud で作った OAuth クライアントの JSON が必要です。</p>
+         <ol class="steps-guide">
+           <li><b>YouTube チャンネルを用意</b> — 投稿用のGoogleアカウントで <a href="https://youtube.com" target="_blank" rel="noopener">youtube.com</a> にログインしチャンネル作成</li>
+           <li><b>API を有効化</b> — <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener">YouTube Data API v3</a> を有効にする</li>
+           <li><b>OAuth 同意画面</b> — 「外部」で作り、自分をテストユーザーに追加</li>
+           <li><b>認証情報を作成</b> — OAuth クライアント ID →「ウェブ アプリケーション」→
+             承認済みリダイレクト URI に <code>${location.origin}/oauth/youtube/callback</code> を登録</li>
+           <li><b>JSON を配置</b> — ダウンロードした JSON を <code>secrets/client_secret.json</code> に置いてサーバーを再起動</li>
+         </ol>`}
+      <div class="note">現在の状態 — client_secret.json: <b>${y.client_secret?'あり':'なし'}</b> / token: <b>${y.token?'あり':'なし'}</b></div>`;
+    if(ready) $('#yt-connect').onclick = () => { location.href = '/oauth/youtube/start'; };
+  }
+
+  /* 環境と保管場所 */
+  $('#env-body').innerHTML = `
+    <div class="kv" style="border:0"><span>ffmpeg（動画化）</span>${a.ffmpeg?'<span class="badge ok">利用可</span>':'<span class="badge no">未検出</span>'}</div>
+    <div class="kv"><span>日本語フォント（動画の文字）</span>${a.video_font?'<span class="badge ok" title="'+esc(a.video_font)+'">利用可</span>':'<span class="badge no">未検出</span>'}</div>
+    <div class="kv"><span>保管場所</span><b style="max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(st.root||'')}">${esc(st.root||'—')}</b></div>
+    <div class="kv"><span>使用量 / 空き</span><b>${st.used_mb??'—'} MB / ${st.free_gb??'—'} GB</b></div>
+    <div class="kv"><span>投稿後に動画を削除</span>${st.delete_after_upload?'<span class="badge ok">する</span>':'<span class="badge no">しない</span>'}</div>
+    ${a.video_font?'':'<div class="note">動画に文字を描くには日本語フォントが必要です。<code>fonts-ipafont-gothic</code> を入れてください。</div>'}
+    <div class="note">保管場所は <code>.env</code> の <code>MEDIA_ROOT</code> で変更できます（外付けドライブやNAS、サーバー上のパスも指定できます）。変更後はサーバーを再起動してください。</div>`;
+}
+
+/* boot */
+loadCovers(); loadDescTemplate();
+</script>
+</body>
+</html>

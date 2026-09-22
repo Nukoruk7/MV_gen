@@ -418,6 +418,95 @@ function frame(ms){
 
 syncToUI();
 requestAnimationFrame(frame);
+
+/* ============================================================
+   アプリに組み込まれているとき（music studio が /static/editor.html として開く）
+   ライブラリの曲を選んで、その曲の brand.json を直接保存できるようにする。
+   単体のHTMLとして開いたときは何も起きない。
+   ============================================================ */
+const APP_MODE = location.pathname.endsWith("/static/editor.html");
+if (APP_MODE) initAppMode();
+
+function initAppMode(){
+  const bar = document.createElement("div");
+  bar.className = "row";
+  bar.style.marginTop = "10px";
+  const sel = document.createElement("select");
+  sel.id = "app-track";
+  sel.style.cssText = "width:auto; min-width:200px";
+  const save = document.createElement("button");
+  save.textContent = "この曲に保存";
+  save.className = "primary";
+  const saveDef = document.createElement("button");
+  saveDef.textContent = "全曲の既定にする";
+  const note = document.createElement("span");
+  note.className = "status";
+  bar.append(sel, save, saveDef, note);
+  document.querySelector("section .row").after(bar);
+
+  const flash = m => { note.textContent = m; setTimeout(() => { note.textContent = ""; }, 2400); };
+  const json = () => JSON.parse(brandJSON());
+
+  async function post(url, body){
+    const r = await fetch(url, {method:"POST", headers:{"Content-Type":"application/json"},
+                                body: JSON.stringify(body)});
+    if (!r.ok) throw new Error((await r.json().catch(()=>({}))).error || ("HTTP " + r.status));
+  }
+  save.addEventListener("click", async () => {
+    if (!sel.value){ flash("曲を選んでください"); return; }
+    try{ await post(`/api/tracks/${sel.value}/brand`, json()); flash("保存しました"); }
+    catch(e){ flash(e.message); }
+  });
+  saveDef.addEventListener("click", async () => {
+    try{ await post("/api/brand", json()); flash("既定にしました"); }
+    catch(e){ flash(e.message); }
+  });
+  sel.addEventListener("change", () => loadTrack(sel.value));
+
+  async function loadList(want){
+    let ts = [];
+    try{ ts = await (await fetch("/api/tracks")).json(); }catch(e){ flash("曲を読めませんでした"); }
+    sel.textContent = "";
+    for (const t of ts){
+      const o = document.createElement("option");
+      o.value = t.slug; o.textContent = t.title;     // textContent なのでタイトルはそのまま安全
+      sel.append(o);
+    }
+    if (!ts.length){
+      const o = document.createElement("option");
+      o.value = ""; o.textContent = "（ライブラリに曲がありません）";
+      sel.append(o);
+      return;
+    }
+    sel.value = (want && ts.some(t => t.slug === want)) ? want : ts[0].slug;
+    loadTrack(sel.value);
+  }
+
+  async function loadTrack(slug){
+    if (!slug) return;
+    let rec;
+    try{ rec = await (await fetch("/api/tracks/" + slug)).json(); }catch(e){ return; }
+    state.title = rec.title || state.title;
+    state.subtitle = rec.subtitle || "";
+    try{
+      const brand = await (await fetch(`/api/tracks/${slug}/brand`)).json();
+      for (const k of Object.keys(DEFAULTS)) if (k in brand) state[k] = brand[k];
+    }catch(e){ /* 既定のままでよい */ }
+    syncToUI();
+    if (rec.has_cover){
+      const img = new Image();
+      img.onload = () => { bgImage = img; };
+      img.src = `/media/${slug}/cover.png?ts=${rec.updated}`;
+    }
+    if (rec.has_music) useAudio(`/media/${slug}/music.mp3`, rec.title);
+  }
+
+  addEventListener("message", e => {
+    if (e.origin === location.origin && e.data && e.data.type === "refresh") loadList(e.data.slug);
+  });
+  loadList(new URLSearchParams(location.search).get("slug"));
+}
+
 </script>
 </body>
 </html>

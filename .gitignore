@@ -9,3 +9,9 @@ assets/*.jpg
 assets/*.wav
 assets/*.mp3
 assets/*.flac
+
+# Webアプリ
+media/
+data/
+secrets/
+.env

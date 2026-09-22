@@ -1,0 +1,155 @@
+# -*- coding: utf-8 -*-
+"""YouTube の OAuth 連携と動画投稿。
+
+必要なもの:
+  secrets/client_secret.json … Google Cloud で作った OAuth クライアント
+  secrets/token.json         … 初回の連携で自動生成される（アクセス権の保管場所）
+
+client_secret.json は「ウェブ アプリケーション」「デスクトップ アプリ」の
+どちらでも動く。前者を使う場合は、承認済みのリダイレクトURIに
+  http://localhost:8000/oauth/youtube/callback
+（サーバーに置くならそのURL）を登録しておくこと。
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import Flow
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+from googleapiclient.http import MediaFileUpload
+
+from . import store
+
+SCOPES = [
+    "https://www.googleapis.com/auth/youtube.upload",
+    "https://www.googleapis.com/auth/youtube.readonly",
+]
+CLIENT_SECRET = store.SECRETS_ROOT / "client_secret.json"
+TOKEN = store.SECRETS_ROOT / "token.json"
+
+# 進行中の認証（state → redirect_uri）。サーバーを再起動すると消えるがやり直せばよい
+_PENDING: dict[str, str] = {}
+
+
+def has_client_secret() -> bool:
+    return CLIENT_SECRET.exists()
+
+
+def has_token() -> bool:
+    return TOKEN.exists()
+
+
+def _flow(redirect_uri: str) -> Flow:
+    if not has_client_secret():
+        raise RuntimeError("secrets/client_secret.json がありません")
+    return Flow.from_client_secrets_file(str(CLIENT_SECRET), scopes=SCOPES, redirect_uri=redirect_uri)
+
+
+def start_auth(redirect_uri: str) -> str:
+    """Googleの同意画面のURLを返す。"""
+    flow = _flow(redirect_uri)
+    url, state = flow.authorization_url(
+        access_type="offline",          # 再認証なしで使い続けるための refresh token をもらう
+        include_granted_scopes="true",
+        prompt="consent",
+    )
+    _PENDING[state] = redirect_uri
+    return url
+
+
+def finish_auth(state: str, full_url: str, fallback_redirect: str) -> None:
+    """コールバックで受け取った認可コードをトークンに交換して保存する。"""
+    redirect_uri = _PENDING.pop(state, fallback_redirect)
+    flow = _flow(redirect_uri)
+    flow.fetch_token(authorization_response=full_url)
+    TOKEN.write_text(flow.credentials.to_json(), encoding="utf-8")
+    TOKEN.chmod(0o600)
+
+
+def disconnect() -> None:
+    TOKEN.unlink(missing_ok=True)
+
+
+def credentials() -> Credentials | None:
+    """保存済みのアクセス権を返す。期限切れなら黙って更新する。"""
+    if not has_token():
+        return None
+    try:
+        creds = Credentials.from_authorized_user_info(json.loads(TOKEN.read_text(encoding="utf-8")), SCOPES)
+    except (ValueError, OSError):
+        return None
+    if creds.expired and creds.refresh_token:
+        try:
+            creds.refresh(Request())
+            TOKEN.write_text(creds.to_json(), encoding="utf-8")
+        except Exception:                                  # noqa: BLE001 更新できない＝要再連携
+            return None
+    return creds if creds.valid else None
+
+
+def service():
+    creds = credentials()
+    return build("youtube", "v3", credentials=creds, cache_discovery=False) if creds else None
+
+
+def channel() -> dict:
+    """接続状態とチャンネルの概要。落ちてもUIを壊さないよう必ず辞書を返す。"""
+    yt = service()
+    if yt is None:
+        return {"connected": False}
+    try:
+        items = yt.channels().list(part="snippet,statistics", mine=True).execute().get("items", [])
+    except HttpError as e:
+        return {"connected": False, "error": f"APIエラー: {e.status_code}"}
+    except Exception as e:                                 # noqa: BLE001
+        return {"connected": False, "error": str(e)}
+    if not items:
+        return {"connected": False, "error": "このアカウントにはチャンネルがありません"}
+    it = items[0]
+    sn, st = it.get("snippet", {}), it.get("statistics", {})
+    return {
+        "connected": True,
+        "channel_id": it.get("id"),
+        "title": sn.get("title"),
+        "custom_url": sn.get("customUrl"),
+        "subscribers": None if st.get("hiddenSubscriberCount") else st.get("subscriberCount"),
+        "videos": st.get("videoCount"),
+    }
+
+
+def upload(job, rec: dict, video: Path, privacy: str) -> dict:
+    """動画を投稿して {id, url} を返す。job のログに進捗を書く。"""
+    yt = service()
+    if yt is None:
+        raise RuntimeError("YouTube と連携していません。アカウント画面から接続してください")
+
+    body = {
+        "snippet": {
+            "title": (rec.get("title") or "untitled")[:100],
+            "description": (rec.get("description") or "")[:5000],
+            "tags": [t for t in (rec.get("tags") or []) if t][:30],
+            "categoryId": "10",                                   # Music
+        },
+        "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False},
+    }
+    job.log(f"[+] タイトル: {body['snippet']['title']}")
+    job.log(f"[+] 公開範囲: {privacy} / タグ {len(body['snippet']['tags'])}件")
+
+    media = MediaFileUpload(str(video), chunksize=4 * 1024 * 1024, resumable=True, mimetype="video/mp4")
+    req = yt.videos().insert(part="snippet,status", body=body, media_body=media)
+
+    res, last = None, -1
+    while res is None:
+        job.check_cancel()
+        status, res = req.next_chunk()
+        if status:
+            pct = int(status.progress() * 100)
+            if pct >= last + 5:
+                job.log(f"[=] アップロード {pct}%")
+                last = pct
+    vid = res["id"]
+    return {"id": vid, "url": f"https://www.youtube.com/watch?v={vid}"}

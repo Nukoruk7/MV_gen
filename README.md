@@ -127,3 +127,87 @@ alpha 合成なら背景の明暗によらず「同じ薄さ」で乗るので�
 3. `python3 batch.py songs.csv` で動画を書き出し
 4. アップロードは **YouTube Data API v3** の `videos.insert` を使うと完全自動化できる
    （`google-api-python-client` + OAuth。タイトル・説明文・タグ・サムネイルも同時に設定可能）
+
+---
+
+# music studio（Webアプリ）
+
+曲と背景イラストをアップロード → 動画を書き出し → YouTube へ投稿、までをブラウザから行うアプリです。
+`make_video.py` をそのまま呼んでいるので、動画の見た目は上のツールと同じです。
+
+```bash
+pip install -r requirements.txt
+cp .env.example .env          # 必要なら編集
+python3 -m server.app         # → http://localhost:8000
+```
+
+## 画面
+
+| タブ | できること |
+|---|---|
+| **スタジオ** | 曲（mp3/wav）と背景イラストをアップロードしてライブラリに追加。進捗ログもここ |
+| **ライブラリ** | 曲ごとに「画像を差替 / 見た目を調整 / 動画を作成 / YouTubeへ投稿」 |
+| **動画エディタ** | 上の `editor.html` をそのまま表示。ライブラリの曲を選んで `brand.json` を直接保存できる |
+| **プロンプト** | YouTube説明文のテンプレート、Suno用プロンプトのプリセットとタグ集計 |
+| **アカウント** | YouTube連携の状態、Suno / 自分のチャンネル / YouTube Studio / GitHub へのリンク、保管容量 |
+
+## 投稿用の説明文
+
+「プロンプト」タブの説明文テンプレートに `[TITLE]` と `[NOTE]` を書いておくと、
+曲を取り込むときにタイトルと「説明文への追記」で置き換わり、その曲の説明文として保存されます。
+投稿時はその文章がそのまま YouTube の概要欄になります。
+
+## YouTube と連携する（初回だけ）
+
+1. 投稿用のGoogleアカウントで YouTube チャンネルを作る
+2. [YouTube Data API v3](https://console.cloud.google.com/apis/library/youtube.googleapis.com) を有効化
+3. OAuth 同意画面を「外部」で作り、自分をテストユーザーに追加
+4. 認証情報 → OAuth クライアント ID → **ウェブ アプリケーション** を選び、
+   承認済みのリダイレクト URI に `http://localhost:8000/oauth/youtube/callback` を登録
+5. ダウンロードしたJSONを `secrets/client_secret.json` に置いてサーバーを再起動
+6. アカウントタブの「YouTube と連携する」を押して許可
+
+以降は投稿ボタンだけで完了します（アクセス権は `secrets/token.json` に保存され、自動で更新されます）。
+公開範囲は既定で**限定公開**です。アカウントタブで変更できます。
+
+## PCの容量を使わない
+
+3通りあります。組み合わせても構いません。
+
+1. **保管場所を移す** — `.env` の `MEDIA_ROOT` に外付けドライブ・NAS・サーバー上のパスを指定する。
+   ```
+   MEDIA_ROOT=/mnt/storage/music-studio
+   ```
+2. **投稿後に動画を消す**（既定で有効） — `DELETE_VIDEO_AFTER_UPLOAD=true`。
+   投稿が終われば動画の本体はYouTube側にあるので、手元の mp4 は消してしまってよい。
+   曲と画像（数MB）だけが残るので、作り直しもできます。
+3. **アプリごとLinuxサーバーに置く** — VPSや自宅サーバー、Raspberry Pi で動かし、ブラウザから使う。
+   PC側には何も残りません。
+
+```bash
+# サーバーに置く場合
+HOST=0.0.0.0
+PORT=8000
+PUBLIC_URL=https://music.example.com     # OAuthのリダイレクト先にも使われる
+MEDIA_ROOT=/srv/music-studio/media
+```
+
+認証を付けていないので、外部に公開するときは
+**リバースプロキシのBasic認証やVPN、Tailscale などの内側に置いてください**。
+`secrets/` にはYouTubeへの投稿権限が入ります（`.gitignore` 済み・Gitには入りません）。
+
+## 構成
+
+```
+server/app.py      画面から呼ばれるAPIの入口
+server/store.py    ディスク上の保管場所（MEDIA_ROOT配下）
+server/jobs.py     動画書き出し・投稿をバックグラウンドで走らせる
+server/youtube.py  OAuth連携と動画投稿
+static/index.html  画面
+editor.html        動画エディタ（単体でも、アプリの中でも動く）
+make_video.py      動画の書き出し本体
+```
+
+トラック1件は `MEDIA_ROOT/<slug>/` にまとまっています
+（`track.json` / `music.mp3` / `cover.png` / `video.mp4` / その曲用の `brand.json`）。
+データベースは使っていないので、フォルダごとコピーすれば引っ越せます。

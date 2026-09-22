@@ -1,0 +1,434 @@
+# -*- coding: utf-8 -*-
+"""music studio — 曲と画像から動画を作り、YouTube へ投稿するまでのWebアプリ。
+
+    python3 -m server.app          # http://localhost:8000
+
+画面(static/index.html)から叩かれるAPIをすべてここで受ける。
+重い処理（動画の書き出し・投稿）は server/jobs.py のバックグラウンドに逃がし、
+画面は /api/jobs/<id> を覗いて進捗を出す。
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT / ".env")
+sys.path.insert(0, str(ROOT))                    # make_video.py を読み込めるようにする
+
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile  # noqa: E402
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse  # noqa: E402
+from fastapi.staticfiles import StaticFiles  # noqa: E402
+from starlette.exceptions import HTTPException as StarletteHTTPException  # noqa: E402
+
+from . import jobs, store, youtube  # noqa: E402
+
+import make_video  # noqa: E402
+
+STATIC = ROOT / "static"
+DELETE_AFTER_UPLOAD = (os.getenv("DELETE_VIDEO_AFTER_UPLOAD", "true").lower()
+                       in ("1", "true", "yes", "on"))
+LINKS = {
+    "suno": os.getenv("SUNO_URL", "https://suno.com/create"),
+    "github": os.getenv("GITHUB_REPO_URL", "https://github.com/nukolook7-sketch/Music"),
+    "youtube_studio": "https://studio.youtube.com",
+}
+
+app = FastAPI(title="music studio", docs_url=None, redoc_url=None)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _as_json(_request: Request, exc: StarletteHTTPException):
+    """画面側は {error: ...} を読むので、エラーも必ずJSONで返す。"""
+    return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
+
+
+def bad(msg: str, code: int = 400):
+    return HTTPException(status_code=code, detail=msg)
+
+
+def need(slug: str) -> dict:
+    try:
+        rec = store.load_track(slug)
+    except ValueError as e:
+        raise bad(str(e))
+    if not rec:
+        raise bad("その曲は見つかりません", 404)
+    return rec
+
+
+# ================================================================ 画面
+@app.get("/", response_class=HTMLResponse)
+def index():
+    return (STATIC / "index.html").read_text(encoding="utf-8")
+
+
+@app.get("/static/editor.html", response_class=HTMLResponse)
+def editor():
+    """動画エディタは編集の本体と同じ1ファイルを使う（リポジトリ直下）。"""
+    return (ROOT / "editor.html").read_text(encoding="utf-8")
+
+
+# ================================================================ トラック
+@app.get("/api/tracks")
+def api_tracks():
+    return store.list_tracks()
+
+
+@app.get("/api/tracks/{slug}")
+def api_track(slug: str):
+    return need(slug)
+
+
+@app.post("/api/tracks")
+async def api_track_create(
+    title: str = Form(...), subtitle: str = Form(""), description: str = Form(""),
+    tags: str = Form(""), file: UploadFile = File(...), cover: UploadFile | None = File(None),
+):
+    title = title.strip()
+    if not title:
+        raise bad("タイトルを入力してください")
+    tag_list = [t.strip() for t in tags.split(",") if t.strip()]
+    rec = store.new_track(title, subtitle.strip(), description, tag_list)
+    d = store.track_dir(rec["slug"])
+    warning = None
+    try:
+        await save_audio(file, d / "music.mp3")
+        if cover is not None and cover.filename:
+            warning = await save_image(cover, d / "cover.png")
+    except Exception as e:                                        # noqa: BLE001
+        store.delete_track(rec["slug"])
+        raise bad(f"保存に失敗しました: {e}")
+    return {"slug": rec["slug"], "warning": warning}
+
+
+@app.delete("/api/tracks/{slug}")
+def api_track_delete(slug: str):
+    need(slug)
+    store.delete_track(slug)
+    return {"ok": True}
+
+
+async def save_audio(up: UploadFile, dest: Path) -> None:
+    """mp3はそのまま、それ以外（wav等）はmp3に変換して置く。"""
+    raw = dest.with_suffix(".upload" + Path(up.filename or "").suffix.lower())
+    with raw.open("wb") as f:
+        shutil.copyfileobj(up.file, f)
+    if raw.suffix == ".upload.mp3" or raw.name.endswith(".mp3"):
+        raw.replace(dest)
+        return
+    ff = make_video.ffmpeg_exe()
+    r = subprocess.run([ff, "-y", "-hide_banner", "-loglevel", "error", "-i", str(raw),
+                        "-c:a", "libmp3lame", "-b:a", "320k", str(dest)],
+                       capture_output=True, text=True)
+    raw.unlink(missing_ok=True)
+    if r.returncode != 0 or not dest.exists():
+        raise RuntimeError("音声ファイルを読み込めませんでした")
+
+
+async def save_image(up: UploadFile, dest: Path) -> str | None:
+    from PIL import Image
+    raw = dest.with_name("upload.bin")
+    with raw.open("wb") as f:
+        shutil.copyfileobj(up.file, f)
+    try:
+        with Image.open(raw) as im:
+            im.convert("RGB").save(dest, "PNG")
+    except Exception:                                             # noqa: BLE001
+        raw.unlink(missing_ok=True)
+        return "画像を読み込めなかったので、曲だけ追加しました"
+    raw.unlink(missing_ok=True)
+    return None
+
+
+# ================================================================ カバー画像
+@app.post("/api/cover")
+async def api_cover(slug: str = Form(...), file: UploadFile = File(...)):
+    rec = need(slug)
+    warn = await save_image(file, store.track_dir(rec["slug"]) / "cover.png")
+    if warn:
+        raise bad("画像を読み込めませんでした")
+    return {"ok": True}
+
+
+@app.get("/api/covers")
+def api_covers():
+    return store.list_covers()
+
+
+@app.post("/api/covers/upload")
+async def api_covers_upload(file: UploadFile = File(...)):
+    cid = store.new_cover_id()
+    dest = store.COVER_POOL / cid / "cover.png"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    warn = await save_image(file, dest)
+    if warn:
+        shutil.rmtree(dest.parent, ignore_errors=True)
+        raise bad("画像を読み込めませんでした")
+    return {"id": cid}
+
+
+@app.delete("/api/covers/{cover_id}")
+def api_cover_delete(cover_id: str):
+    try:
+        shutil.rmtree(store.cover_path(cover_id).parent, ignore_errors=True)
+    except ValueError as e:
+        raise bad(str(e))
+    return {"ok": True}
+
+
+@app.post("/api/tracks/{slug}/cover-from-pool")
+async def api_cover_from_pool(slug: str, payload: dict):
+    rec = need(slug)
+    try:
+        src = store.cover_path(payload.get("cover_id", ""))
+    except ValueError as e:
+        raise bad(str(e))
+    if not src.exists():
+        raise bad("その画像は見つかりません", 404)
+    shutil.copyfile(src, store.track_dir(rec["slug"]) / "cover.png")
+    return {"ok": True}
+
+
+# ================================================================ 見た目設定(brand.json)
+@app.get("/api/tracks/{slug}/brand")
+def api_brand_get(slug: str):
+    import json
+    need(slug)
+    return json.loads(store.brand_for(slug).read_text(encoding="utf-8"))
+
+
+@app.post("/api/tracks/{slug}/brand")
+def api_brand_set(slug: str, payload: dict):
+    need(slug)
+    store.write_json(store.track_dir(slug) / "brand.json", payload)
+    return {"ok": True}
+
+
+@app.post("/api/brand")
+def api_brand_default(payload: dict):
+    """全曲の既定にする（リポジトリ直下の brand.json を書き換える）。"""
+    store.write_json(ROOT / "brand.json", payload)
+    return {"ok": True}
+
+
+# ================================================================ 動画の書き出し
+@app.post("/api/generate/video")
+def api_generate_video(payload: dict):
+    rec = need(payload.get("slug", ""))
+    if not rec["has_music"] or not rec["has_cover"]:
+        raise bad("曲とカバー画像の両方が必要です")
+    if jobs.running_for(rec["slug"]):
+        raise bad("この曲の処理がすでに動いています")
+
+    d = store.track_dir(rec["slug"])
+    out = d / "video.mp4"
+
+    def work(job: jobs.Job):
+        job.log(f"=== 動画を作成: {rec['title']}")
+        job.log(f"[+] 設定: {store.brand_for(rec['slug']).name}")
+        job.run_process([
+            sys.executable, str(ROOT / "make_video.py"),
+            "--audio", str(d / "music.mp3"), "--bg", str(d / "cover.png"),
+            "--title", rec["title"], "--subtitle", rec.get("subtitle") or "",
+            "--brand", str(store.brand_for(rec["slug"])), "-o", str(out),
+        ], "make_video.py")
+        size = out.stat().st_size / 1e6
+        job.log(f"✔ 完成しました（{size:.1f} MB）")
+        store.save_track(store.strip(rec))
+
+    return {"job_id": jobs.start("video", rec["slug"], work).id}
+
+
+# ================================================================ YouTube 投稿
+@app.post("/api/upload")
+def api_upload(payload: dict):
+    rec = need(payload.get("slug", ""))
+    video = store.track_dir(rec["slug"]) / "video.mp4"
+    if not video.exists():
+        raise bad("先に動画を作成してください")
+    if rec.get("youtube_url"):
+        raise bad("この曲はすでに投稿済みです")
+    if not youtube.credentials():
+        raise bad("YouTube と連携していません。アカウント画面から接続してください")
+    if jobs.running_for(rec["slug"]):
+        raise bad("この曲の処理がすでに動いています")
+
+    privacy = store.settings()["privacy"]
+
+    def work(job: jobs.Job):
+        job.log(f"=== YouTube へ投稿: {rec['title']}")
+        res = youtube.upload(job, rec, video, privacy)
+        fresh = store.load_track(rec["slug"]) or rec
+        fresh["youtube_id"], fresh["youtube_url"] = res["id"], res["url"]
+        store.save_track(store.strip(fresh))
+        job.log(f"✔ 投稿が完了しました: {res['url']}")
+        if DELETE_AFTER_UPLOAD:
+            mb = video.stat().st_size / 1e6
+            video.unlink(missing_ok=True)
+            job.log(f"[+] 保管容量の節約のため、手元の動画を削除しました（{mb:.1f} MB）")
+
+    return {"job_id": jobs.start("upload", rec["slug"], work).id}
+
+
+# ================================================================ ジョブ
+@app.get("/api/jobs/{job_id}")
+def api_job(job_id: str):
+    job = jobs.get(job_id)
+    if not job:
+        raise bad("そのジョブは見つかりません", 404)
+    return job.as_dict()
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def api_job_cancel(job_id: str):
+    job = jobs.get(job_id)
+    if not job:
+        raise bad("そのジョブは見つかりません", 404)
+    job.cancel()
+    return {"ok": True}
+
+
+# ================================================================ 設定・プロンプト
+@app.get("/api/description-template")
+def api_template():
+    return {"template": store.settings()["description_template"]}
+
+
+@app.post("/api/description-template")
+def api_template_save(payload: dict):
+    store.save_settings({"description_template": payload.get("template", "")})
+    return {"ok": True}
+
+
+@app.get("/api/presets")
+def api_presets():
+    return store.presets()
+
+
+@app.post("/api/presets")
+def api_preset_add(payload: dict):
+    items = store.presets()
+    items.insert(0, {
+        "id": store.new_cover_id(),
+        "name": (payload.get("name") or "無題").strip(),
+        "music_prompt": payload.get("music_prompt", ""),
+        "style": payload.get("style", ""),
+        "tags": payload.get("tags", []),
+    })
+    store.save_presets(items)
+    return {"ok": True}
+
+
+@app.delete("/api/presets/{preset_id}")
+def api_preset_delete(preset_id: str):
+    store.save_presets([p for p in store.presets() if p["id"] != preset_id])
+    return {"ok": True}
+
+
+@app.get("/api/history")
+def api_history():
+    tracks = store.list_tracks()
+    counts: dict[str, int] = {}
+    for t in tracks:
+        for tag in t.get("tags") or []:
+            counts[tag] = counts.get(tag, 0) + 1
+    return {
+        "tags": [{"tag": k, "count": v} for k, v in sorted(counts.items(), key=lambda x: -x[1])],
+        "prompts": [{"title": t["title"], "music_prompt": t.get("music_prompt") or t.get("subtitle") or "",
+                     "style": t.get("style") or "", "updated": t.get("updated", 0)} for t in tracks[:20]],
+    }
+
+
+# ================================================================ アカウント
+@app.get("/api/accounts")
+def api_accounts():
+    font = next((p for p in make_video.FONT_CANDIDATES if Path(p).exists()), None)
+    try:
+        ff = bool(make_video.ffmpeg_exe())
+    except SystemExit:
+        ff = False
+    return {
+        "youtube": {
+            "channel": youtube.channel(),
+            "privacy": store.settings()["privacy"],
+            "client_secret": youtube.has_client_secret(),
+            "token": youtube.has_token(),
+        },
+        "ffmpeg": ff,
+        "video_font": font,
+        "storage": {**store.disk_usage(), "delete_after_upload": DELETE_AFTER_UPLOAD},
+        "links": LINKS,
+    }
+
+
+@app.post("/api/accounts/privacy")
+def api_privacy(payload: dict):
+    v = payload.get("privacy")
+    if v not in ("public", "unlisted", "private"):
+        raise bad("公開範囲が不正です")
+    store.save_settings({"privacy": v})
+    return {"ok": True}
+
+
+# ================================================================ OAuth
+def _redirect_uri(request: Request) -> str:
+    base = os.getenv("PUBLIC_URL") or str(request.base_url).rstrip("/")
+    return f"{base}/oauth/youtube/callback"
+
+
+@app.get("/oauth/youtube/start")
+def oauth_start(request: Request):
+    try:
+        return RedirectResponse(youtube.start_auth(_redirect_uri(request)))
+    except Exception as e:                                        # noqa: BLE001
+        raise bad(str(e))
+
+
+@app.get("/oauth/youtube/callback", response_class=HTMLResponse)
+def oauth_callback(request: Request):
+    err = request.query_params.get("error")
+    if err:
+        return _closing_page(f"連携をキャンセルしました（{err}）", ok=False)
+    try:
+        youtube.finish_auth(request.query_params.get("state", ""),
+                            str(request.url), _redirect_uri(request))
+    except Exception as e:                                        # noqa: BLE001
+        return _closing_page(f"連携に失敗しました: {e}", ok=False)
+    return _closing_page("YouTube と連携しました。アカウント画面に戻ります。", ok=True)
+
+
+@app.post("/api/youtube/disconnect")
+def oauth_disconnect():
+    youtube.disconnect()
+    return {"ok": True}
+
+
+def _closing_page(msg: str, ok: bool) -> HTMLResponse:
+    color = "#57d38c" if ok else "#ff6b6b"
+    return HTMLResponse(f"""<!doctype html><html lang="ja"><head><meta charset="utf-8">
+<title>YouTube 連携</title></head>
+<body style="margin:0;background:#0b0b0d;color:#f3f2f6;font-family:system-ui,sans-serif;
+display:grid;place-items:center;height:100vh"><div style="text-align:center">
+<p style="color:{color};font-size:15px">{msg}</p>
+<p style="color:#8d8b9c;font-size:13px">この画面は自動で閉じます</p></div>
+<script>setTimeout(()=>{{ try{{window.close()}}catch(e){{}} location.href='/'; }}, 1600);</script>
+</body></html>""")
+
+
+# ================================================================ 静的ファイル
+app.mount("/media", StaticFiles(directory=str(store.MEDIA_ROOT)), name="media")
+app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
+
+
+if __name__ == "__main__":
+    import uvicorn
+    host = os.getenv("HOST", "127.0.0.1")
+    port = int(os.getenv("PORT", "8000"))
+    print(f"music studio → http://{host}:{port}   （保管場所: {store.MEDIA_ROOT}）")
+    uvicorn.run(app, host=host, port=port, log_level="warning")
