@@ -6,6 +6,7 @@
     music.mp3    … 元の楽曲
     cover.png    … 背景イラスト
     video.mp4    … 書き出した動画（投稿後は消すこともある）
+    thumbnail.png… サムネイル画像（2MBを超えるときだけ .jpg になる）
     brand.json   … この曲だけの見た目設定（無ければ全体の既定を使う）
 
 カバー画像プールは MEDIA_ROOT/_covers/<id>/cover.png、
@@ -120,7 +121,8 @@ def delete_track(slug: str) -> None:
 def strip(rec: dict) -> dict:
     """保存しない（毎回計算する）項目を落とす。"""
     return {k: v for k, v in rec.items()
-            if k not in ("has_music", "has_cover", "has_video", "stage", "files")}
+            if k not in ("has_music", "has_cover", "has_video", "has_thumbnail",
+                         "stage", "files", "ts")}
 
 
 def decorate(rec: dict) -> dict:
@@ -130,10 +132,18 @@ def decorate(rec: dict) -> dict:
     for key, name in (("music", "music.mp3"), ("cover", "cover.png"), ("video", "video.mp4")):
         if (d / name).exists():
             files[key] = name
-    rec = dict(rec, files=files)
+    for name in ("thumbnail.png", "thumbnail.jpg"):     # 2MB超のときだけ .jpg
+        if (d / name).exists():
+            files["thumbnail"] = name
+            break
+    # 画像を差し替えても track.json の updated は動かないので、
+    # ブラウザのキャッシュ避けにはファイル自身の更新時刻を使う。
+    rec = dict(rec, files=files,
+               ts={k: int((d / v).stat().st_mtime) for k, v in files.items()})
     rec["has_music"] = "music" in files
     rec["has_cover"] = "cover" in files
     rec["has_video"] = "video" in files
+    rec["has_thumbnail"] = "thumbnail" in files
     if rec.get("youtube_url"):
         rec["stage"] = "uploaded"
     elif rec["has_video"]:

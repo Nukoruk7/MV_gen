@@ -586,7 +586,7 @@ async function loadTracks(){ let ts; try{ ts=await api('/api/tracks'); }catch(e)
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
     <h3>まだ作品がありません</h3><div>スタジオで mp3 をアップロードして、最初のトラックを追加しましょう。</div></div>`; }
 function card(t){
-  const cover = t.has_cover ? `<img class="cover" src="/media/${t.slug}/cover.png?ts=${t.updated}">`
+  const cover = t.has_cover ? `<img class="cover" src="/media/${t.slug}/cover.png?ts=${t.ts.cover}">`
     : `<div class="cover"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="M21 15l-5-5L5 21"/></svg></div>`;
   const audio = t.files.music ? `<audio controls preload="none" src="/media/${t.slug}/${t.files.music}"></audio>` : '';
   const dots = [['音楽',t.has_music],['画像',t.has_cover],['動画',t.has_video],['投稿',!!t.youtube_url]]
@@ -594,6 +594,7 @@ function card(t){
   const acts=[];
   if(t.has_music) acts.push(`<button class="btn sm ghost" onclick="pickCover('${t.slug}')">${t.has_cover?'画像を差替':'画像をアップロード'}</button>`);
   if(t.has_music) acts.push(`<button class="btn sm ghost" onclick="pickFromPool('${t.slug}')">プールから選ぶ</button>`);
+  if(t.has_cover) acts.push(`<button class="btn sm ghost" onclick="stepThumb('${t.slug}')">サムネを作り直す</button>`);
   if(t.has_music && t.has_cover){
     acts.push(`<button class="btn sm ghost" onclick="openInEditor('${t.slug}')">見た目を調整</button>`);
     acts.push(`<button class="btn sm" onclick="stepVideo('${t.slug}')">${t.has_video?'動画を作り直す':'動画を作成'}</button>`);
@@ -601,16 +602,26 @@ function card(t){
   if(t.has_video && !t.youtube_url) acts.push(`<button class="btn sm go" onclick="stepUpload('${t.slug}')">YouTubeへ投稿</button>`);
   const yt = t.youtube_url ? `<a class="link" href="${t.youtube_url}" target="_blank">▶ YouTube</a>` : '';
   const vid = t.files.video ? `<a class="link" href="/media/${t.slug}/${t.files.video}" target="_blank">動画</a>` : '';
+  const thumb = t.files.thumbnail
+    ? `<a class="link" href="/media/${t.slug}/${t.files.thumbnail}?ts=${t.ts.thumbnail}" target="_blank">サムネ</a>` : '';
   return `<div class="track"><div class="top">${cover}<div class="meta"><h3>${esc(t.title)}</h3>
     <div class="pr">${esc(t.subtitle||t.music_prompt||t.style||'—')}</div>
     <span class="stage ${t.stage}"><b></b>${stageLabel[t.stage]||t.stage}</span></div></div>${audio}
-    <div class="steps">${dots}<span class="spacer"></span>${vid}${yt}</div>
+    <div class="steps">${dots}<span class="spacer"></span>${thumb}${vid}${yt}</div>
     <div class="do">${acts.join('')}<button class="del" title="削除" onclick="delTrack('${t.slug}')">✕</button></div></div>`;
 }
 async function stepFor(url, slug, verb, extra){ toast(verb+'を開始しました…');
   try{ const r=await api(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({slug, ...(extra||{})})});
     $('#tabs button[data-v="studio"]').click(); watch(r.job_id); }catch(e){ toast(e.message,true); } }
 window.stepVideo = s => stepFor('/api/generate/video', s, '動画作成');
+// サムネイルは1秒とかからないので、ジョブにせずその場で作って一覧を描き直す。
+window.stepThumb = async s => {
+  try{
+    await api('/api/generate/thumbnail',{method:'POST',headers:{'Content-Type':'application/json'},
+                                         body:JSON.stringify({slug:s})});
+    toast('サムネイルを作り直しました'); loadTracks();
+  }catch(e){ toast(e.message,true); }
+};
 window.stepUpload = s => stepFor('/api/upload', s, 'YouTube投稿');
 
 /* ---------- manual cover upload(ライブラリの各トラックへ直接アップロード) ---------- */

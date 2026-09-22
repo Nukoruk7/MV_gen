@@ -28,6 +28,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException  # noqa
 
 from . import jobs, store, youtube  # noqa: E402
 
+import make_thumbnail  # noqa: E402
 import make_video  # noqa: E402
 
 STATIC = ROOT / "static"
@@ -109,6 +110,7 @@ async def api_track_create(
     except Exception as e:                                        # noqa: BLE001
         store.delete_track(rec["slug"])
         raise bad(f"保存に失敗しました: {e}")
+    refresh_thumbnail(rec["slug"])
     return {"slug": rec["slug"], "warning": warning}
 
 
@@ -151,6 +153,20 @@ async def save_image(up: UploadFile, dest: Path) -> str | None:
     return None
 
 
+def refresh_thumbnail(slug: str) -> str | None:
+    """カバー画像か曲名が変わったらサムネイルを作り直す。
+
+    サムネイルは cover.png と track.json から決まるので、元が変わったら
+    その場で追従させる。ここで失敗しても本来の操作（曲やカバーの保存）は
+    通してよいので、例外は握りつぶして名前だけ返す。
+    """
+    try:
+        out = make_thumbnail.for_track(store.track_dir(slug))
+    except Exception:                                             # noqa: BLE001
+        return None
+    return out.name if out else None
+
+
 # ================================================================ カバー画像
 @app.post("/api/cover")
 async def api_cover(slug: str = Form(...), file: UploadFile = File(...)):
@@ -158,6 +174,7 @@ async def api_cover(slug: str = Form(...), file: UploadFile = File(...)):
     warn = await save_image(file, store.track_dir(rec["slug"]) / "cover.png")
     if warn:
         raise bad("画像を読み込めませんでした")
+    refresh_thumbnail(rec["slug"])
     return {"ok": True}
 
 
@@ -197,6 +214,7 @@ async def api_cover_from_pool(slug: str, payload: dict):
     if not src.exists():
         raise bad("その画像は見つかりません", 404)
     shutil.copyfile(src, store.track_dir(rec["slug"]) / "cover.png")
+    refresh_thumbnail(rec["slug"])
     return {"ok": True}
 
 
@@ -222,6 +240,18 @@ def api_brand_default(payload: dict):
     return {"ok": True}
 
 
+# ================================================================ サムネイル
+@app.post("/api/generate/thumbnail")
+def api_generate_thumbnail(payload: dict):
+    rec = need(payload.get("slug", ""))
+    if not rec["has_cover"]:
+        raise bad("先にカバー画像を用意してください")
+    name = refresh_thumbnail(rec["slug"])
+    if not name:
+        raise bad("サムネイルを作れませんでした")
+    return {"ok": True, "file": name}
+
+
 # ================================================================ 動画の書き出し
 @app.post("/api/generate/video")
 def api_generate_video(payload: dict):
@@ -245,6 +275,8 @@ def api_generate_video(payload: dict):
         ], "make_video.py")
         size = out.stat().st_size / 1e6
         job.log(f"✔ 完成しました（{size:.1f} MB）")
+        name = refresh_thumbnail(rec["slug"])
+        job.log(f"[+] サムネイル: {name}" if name else "[!] サムネイルは作れませんでした")
         store.save_track(store.strip(rec))
 
     return {"job_id": jobs.start("video", rec["slug"], work).id}
