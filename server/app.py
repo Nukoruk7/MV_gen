@@ -409,16 +409,41 @@ def oauth_disconnect():
     return {"ok": True}
 
 
+HINTS = {
+    "redirect_uri_mismatch":
+        "Google Cloud の「承認済みのリダイレクト URI」に、いま使っているURLが登録されていません。",
+    "insecure_transport":
+        "http のコールバックが拒否されています。最新のコードに更新して起動し直してください。",
+    "invalid_client":
+        "client_secret.json が、いま使っている OAuth クライアントと一致していません。",
+    "access_denied":
+        "同意画面で拒否されたか、OAuth 同意画面のテストユーザーに登録されていません。",
+}
+
+_AUTO_CLOSE = ('<p style="color:#8d8b9c;font-size:13px">この画面は自動で閉じます</p>'
+               '<script>setTimeout(function(){ try{window.close()}catch(e){} '
+               'location.href="/"; }, 1600);</script>')
+_BACK_LINK = ('<p style="margin-top:22px">'
+              '<a href="/" style="color:#c77dff;font-size:13px">アカウント画面に戻る</a></p>')
+
+
 def _closing_page(msg: str, ok: bool) -> HTMLResponse:
+    """成功したときだけ自動で閉じる。失敗したときは原因を読めるよう残す。"""
+    if ok:
+        tail = _AUTO_CLOSE
+    else:
+        hint = next((h for k, h in HINTS.items() if k in msg), "")
+        note = (f'<p style="color:#8d8b9c;font-size:13px;margin-top:14px">{hint}</p>'
+                if hint else "")
+        tail = note + _BACK_LINK
     color = "#57d38c" if ok else "#ff6b6b"
     return HTMLResponse(f"""<!doctype html><html lang="ja"><head><meta charset="utf-8">
 <title>YouTube 連携</title></head>
 <body style="margin:0;background:#0b0b0d;color:#f3f2f6;font-family:system-ui,sans-serif;
-display:grid;place-items:center;height:100vh"><div style="text-align:center">
-<p style="color:{color};font-size:15px">{msg}</p>
-<p style="color:#8d8b9c;font-size:13px">この画面は自動で閉じます</p></div>
-<script>setTimeout(()=>{{ try{{window.close()}}catch(e){{}} location.href='/'; }}, 1600);</script>
-</body></html>""")
+display:grid;place-items:center;min-height:100vh;padding:24px">
+<div style="text-align:center;max-width:44rem;line-height:1.7">
+<p style="color:{color};font-size:15px;word-break:break-word">{msg}</p>
+{tail}</div></body></html>""")
 
 
 # ================================================================ 静的ファイル

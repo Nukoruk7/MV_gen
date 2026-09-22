@@ -13,7 +13,9 @@ client_secret.json は「ウェブ アプリケーション」「デスクトッ
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+from urllib.parse import urlparse
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -43,9 +45,29 @@ def has_token() -> bool:
     return TOKEN.exists()
 
 
+def _prepare_oauthlib(redirect_uri: str) -> None:
+    """oauthlib の既定の制約を、この使い方に合わせて緩める。
+
+    - insecure_transport: oauthlib は https 以外のコールバックを拒否する。
+      Google は http://localhost（ループバック）だけは例外として認めているので、
+      宛先がループバックのときに限って許可する。外部のURLでは緩めない。
+    - relax_token_scope: include_granted_scopes を使うと、Googleが要求と違う
+      並び・数の scope を返すことがあり、そのままだと連携全体が失敗する。
+      実際に許可された範囲はトークンに入っており、画面でも確認できるので、
+      ここでの厳密一致は求めない。
+    """
+    host = (urlparse(redirect_uri).hostname or "").lower()
+    if host in ("localhost", "127.0.0.1", "::1"):
+        os.environ["OAUTHLIB_INSECURE_TRANSPORT"] = "1"
+    else:
+        os.environ.pop("OAUTHLIB_INSECURE_TRANSPORT", None)
+    os.environ["OAUTHLIB_RELAX_TOKEN_SCOPE"] = "1"
+
+
 def _flow(redirect_uri: str) -> Flow:
     if not has_client_secret():
         raise RuntimeError("secrets/client_secret.json がありません")
+    _prepare_oauthlib(redirect_uri)
     return Flow.from_client_secrets_file(str(CLIENT_SECRET), scopes=SCOPES, redirect_uri=redirect_uri)
 
 

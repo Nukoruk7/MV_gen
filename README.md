@@ -236,6 +236,19 @@ python3 -m server.import_token                 # いまの状態を確認する�
 投稿には `youtube.upload` が必要です。`youtube.readonly` は
 チャンネル名や登録者数を表示するためだけのもので、無くても投稿はできます。
 
+### うまくいかないとき
+
+| 表示される内容 | 原因と対処 |
+|---|---|
+| `(insecure_transport) OAuth 2 MUST utilize https` | `http://localhost` のコールバックが拒否されていた。**修正済み**なので `git pull` して起動し直す |
+| `redirect_uri_mismatch` | Google Cloud の「承認済みのリダイレクト URI」に、いま開いているURLと**完全に同じ文字列**が登録されていない。`http://localhost:8000/oauth/youtube/callback` を登録する（`127.0.0.1` と `localhost` は別物として扱われる） |
+| `invalid_client` | `secrets/client_secret.json` が別のプロジェクトのもの。ダウンロードし直して `python3 -m server.import_token` で入れ直す |
+| `access_denied` | OAuth 同意画面の「テストユーザー」に自分のGoogleアカウントを追加する |
+
+`http://192.168.x.x:8000` のようなLAN内のアドレスで開いている場合、Googleはそのリダイレクト先を
+受け付けません。連携のときだけ**サーバーと同じ端末から `http://localhost:8000` で開いて**ください
+（トークンさえ作れば、以降はどの端末から開いても投稿できます）。
+
 ### まだ無い場合（初回）
 
 1. 投稿用のGoogleアカウントで YouTube チャンネルを作る
