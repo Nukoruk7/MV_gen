@@ -204,10 +204,21 @@ def save_presets(items: list[dict]) -> None:
 
 
 # ---------------------------------------------------------------- 見た目設定
-def brand_for(slug: str) -> Path:
-    """その曲の brand.json があればそれ、無ければリポジトリ直下の既定を使う。"""
-    own = track_dir(slug) / "brand.json"
+def default_brand() -> Path:
+    """アプリ全体の既定の見た目。
+
+    Git管理下の brand.json を画面から書き換えると、次の git pull で衝突して
+    「更新したのに反映されない」ことになる。そこで画面から保存したものは
+    data/ に置き、無ければリポジトリ同梱の brand.json を使う。
+    """
+    own = DATA_ROOT / "brand.json"
     return own if own.exists() else ROOT / "brand.json"
+
+
+def brand_for(slug: str) -> Path:
+    """その曲の brand.json があればそれ、無ければ全体の既定を使う。"""
+    own = track_dir(slug) / "brand.json"
+    return own if own.exists() else default_brand()
 
 
 def disk_usage() -> dict:

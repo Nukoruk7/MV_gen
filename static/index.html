@@ -630,7 +630,7 @@ $('#refresh').onclick = loadTracks;
 $('#acct-refresh').onclick = loadAccount;
 async function loadAccount(){
   let a; try{ a = await api('/api/accounts'); }catch(e){ toast(e.message,true); return; }
-  const y = a.youtube, ch = y.channel||{}, l = a.links||{}, st = a.storage||{};
+  const y = a.youtube, ch = y.channel||{}, l = a.links||{}, st = a.storage||{}, v = a.version||{};
   const chUrl = ch.custom_url ? 'https://www.youtube.com/'+ch.custom_url
     : ch.channel_id ? 'https://www.youtube.com/channel/'+ch.channel_id : 'https://www.youtube.com';
   $('#yt-open').href = chUrl;
@@ -696,6 +696,8 @@ async function loadAccount(){
     <div class="kv"><span>保管場所</span><b style="max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(st.root||'')}">${esc(st.root||'—')}</b></div>
     <div class="kv"><span>使用量 / 空き</span><b>${st.used_mb??'—'} MB / ${st.free_gb??'—'} GB</b></div>
     <div class="kv"><span>投稿後に動画を削除</span>${st.delete_after_upload?'<span class="badge ok">する</span>':'<span class="badge no">しない</span>'}</div>
+    <div class="kv"><span>いま動いているコード</span><b title="最後のコミット / ファイルの更新時刻">${esc(v.commit||'-')} · ${esc(v.files||'-')}</b></div>
+    <div class="kv"><span>エディタの解析設定</span>${v.analyser_controls?'<span class="badge ok">あり</span>':'<span class="badge no">古い（git pull が必要）</span>'}</div>
     ${a.video_font?'':'<div class="note">動画に文字を描くには日本語フォントが必要です。<code>fonts-ipafont-gothic</code> を入れてください。</div>'}
     <div class="note">保管場所は <code>.env</code> の <code>MEDIA_ROOT</code> で変更できます（外付けドライブやNAS、サーバー上のパスも指定できます）。変更後はサーバーを再起動してください。</div>`;
 }

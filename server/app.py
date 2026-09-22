@@ -63,15 +63,20 @@ def need(slug: str) -> dict:
 
 
 # ================================================================ 画面
+# 画面のHTMLは毎回ディスクから読み直す。ブラウザにも残させない
+# （git pull したのに古い画面が出る、という事故を防ぐため）。
+NO_CACHE = {"Cache-Control": "no-store, must-revalidate", "Pragma": "no-cache"}
+
+
 @app.get("/", response_class=HTMLResponse)
 def index():
-    return (STATIC / "index.html").read_text(encoding="utf-8")
+    return HTMLResponse((STATIC / "index.html").read_text(encoding="utf-8"), headers=NO_CACHE)
 
 
 @app.get("/static/editor.html", response_class=HTMLResponse)
 def editor():
     """動画エディタは編集の本体と同じ1ファイルを使う（リポジトリ直下）。"""
-    return (ROOT / "editor.html").read_text(encoding="utf-8")
+    return HTMLResponse((ROOT / "editor.html").read_text(encoding="utf-8"), headers=NO_CACHE)
 
 
 # ================================================================ トラック
@@ -212,8 +217,8 @@ def api_brand_set(slug: str, payload: dict):
 
 @app.post("/api/brand")
 def api_brand_default(payload: dict):
-    """全曲の既定にする（リポジトリ直下の brand.json を書き換える）。"""
-    store.write_json(ROOT / "brand.json", payload)
+    """全曲の既定にする（data/brand.json に保存。Git管理下は触らない）。"""
+    store.write_json(store.DATA_ROOT / "brand.json", payload)
     return {"ok": True}
 
 
@@ -349,6 +354,7 @@ def api_history():
 @app.get("/api/accounts")
 def api_accounts():
     font = next((p for p in make_video.FONT_CANDIDATES if Path(p).exists()), None)
+    version = code_version()
     try:
         ff = bool(make_video.ffmpeg_exe())
     except SystemExit:
@@ -364,6 +370,26 @@ def api_accounts():
         "video_font": font,
         "storage": {**store.disk_usage(), "delete_after_upload": DELETE_AFTER_UPLOAD},
         "links": LINKS,
+        "version": version,
+    }
+
+
+def code_version() -> dict:
+    """いま動いているコードの目印。git pull が効いているかを画面で確かめられる。"""
+    import datetime
+    import subprocess as sp
+    try:
+        rev = sp.run(["git", "-C", str(ROOT), "log", "-1", "--format=%h %cd", "--date=format:%m/%d %H:%M"],
+                     capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception:                                             # noqa: BLE001
+        rev = ""
+    newest = max((f.stat().st_mtime for f in
+                  (ROOT / "editor.html", ROOT / "make_video.py", ROOT / "spectrum.py",
+                   STATIC / "index.html") if f.exists()), default=0)
+    return {
+        "commit": rev or "(gitなし)",
+        "files": datetime.datetime.fromtimestamp(newest).strftime("%m/%d %H:%M") if newest else "-",
+        "analyser_controls": "analyser_fft_size" in (ROOT / "editor.html").read_text(encoding="utf-8"),
     }
 
 
@@ -459,5 +485,8 @@ if __name__ == "__main__":
     import uvicorn
     host = os.getenv("HOST", "127.0.0.1")
     port = int(os.getenv("PORT", "8000"))
+    v = code_version()
     print(f"music studio → http://{host}:{port}   （保管場所: {store.MEDIA_ROOT}）")
+    print(f"  コード: {v['commit']} / ファイル更新 {v['files']}"
+          f" / エディタの解析設定 {'あり' if v['analyser_controls'] else 'なし(要 git pull)'}")
     uvicorn.run(app, host=host, port=port, log_level="warning")
