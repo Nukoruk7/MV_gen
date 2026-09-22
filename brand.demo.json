@@ -7,7 +7,7 @@
   "audio_bitrate": "320k",
   "channel_name": "♪ Kotaro Sound",
   "subscribe_text": "チャンネル登録・高評価よろしくお願いします！",
-  "subscribe_badge": "登録",
+  "subscribe_badge": "",
   "spectrum_shape": "circle",
   "spectrum_colors": [
     "#ffffff",
@@ -38,5 +38,13 @@
   "font_path": null,
   "motion": "drift",
   "fade_in": 1.0,
-  "fade_out": 2.0
+  "fade_out": 2.0,
+  "text_opacity": 1.0,
+  "op_enabled": true,
+  "op_duration": 2.4,
+  "op_square_ratio": 0.16,
+  "op_gap_ratio": 0.14,
+  "op_line_width": 3,
+  "op_corner_inset": 0.055,
+  "op_color": "#ffffff"
 }

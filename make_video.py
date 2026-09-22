@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import math
 import re
 import shutil
@@ -42,6 +43,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+import op
 import spectrum
 
 # 日本語フォント候補（先に見つかったものを使う）
@@ -98,6 +100,15 @@ class Brand:
     bar_height_ratio: float = 0.12     # 画面高に対する“片側”の高さ（上下対称なので倍になる）
     # その他の見た目
     title_position: str = "corner"     # "corner"=左上に小さく / "center"=画面中央に大きく
+    text_opacity: float = 1.0          # 画面に乗る文字全体の濃さ（0〜1）
+    # 冒頭の演出（OP）
+    op_enabled: bool = True
+    op_duration: float = 2.4           # OP全体の長さ（秒）
+    op_square_ratio: float = 0.16      # 画面高に対する正方形の一辺
+    op_gap_ratio: float = 0.14         # 一辺に対する、中点に入れる隙間
+    op_line_width: int = 3             # 線の太さ（1080p基準）
+    op_corner_inset: float = 0.055     # パーツが収まる四隅の余白
+    op_color: str = "#ffffff"
     scrim_opacity: float = 0.42        # 背景に重ねる黒幕の濃さ（文字を読みやすく）
     title_color: str = "#ffffff"
     subtitle_color: str = "#d7dbe8"
@@ -235,20 +246,25 @@ def draw_text_layer(b: Brand, title: str, subtitle: str, dest: Path) -> Path:
              "#ffffff", anchor="ls", blur=6)
 
     # --- 右下：登録バッジ + 促進テキスト ---
-    font_note, font_badge = b.font(int(25 * unit)), b.font(int(23 * unit))
+    font_note = b.font(int(25 * unit))
     note_w = text_w(b.subscribe_text, font_note)
-    badge_h = int(38 * unit)
-    badge_w = text_w(b.subscribe_badge, font_badge) + int(18 * unit) * 2
     base_y, x_right = H - margin, W - margin
+    if b.subscribe_text:
+        shadowed((x_right, base_y), b.subscribe_text, font_note, "#f2f4fa", anchor="rs", blur=6)
+    if b.subscribe_badge:                      # 空にすると赤いバッジは出ない
+        font_badge = b.font(int(23 * unit))
+        badge_h = int(38 * unit)
+        badge_w = text_w(b.subscribe_badge, font_badge) + int(18 * unit) * 2
+        bx1 = x_right - note_w - int(14 * unit)
+        by1 = base_y - badge_h + int(6 * unit)
+        d.rounded_rectangle([bx1 - badge_w, by1, bx1, by1 + badge_h],
+                            radius=int(badge_h / 2), fill=b.accent_color)
+        d.text((bx1 - badge_w / 2, by1 + badge_h / 2), b.subscribe_badge,
+               font=font_badge, fill="#ffffff", anchor="mm")
 
-    shadowed((x_right, base_y), b.subscribe_text, font_note, "#f2f4fa", anchor="rs", blur=6)
-    bx1 = x_right - note_w - int(14 * unit)
-    by1 = base_y - badge_h + int(6 * unit)
-    d.rounded_rectangle([bx1 - badge_w, by1, bx1, by1 + badge_h],
-                        radius=int(badge_h / 2), fill=b.accent_color)
-    d.text((bx1 - badge_w / 2, by1 + badge_h / 2), b.subscribe_badge,
-           font=font_badge, fill="#ffffff", anchor="mm")
-
+    if b.text_opacity < 1.0:                   # 文字全体の濃さ
+        k = max(0.0, min(1.0, b.text_opacity))
+        layer.putalpha(layer.getchannel("A").point(lambda a: int(a * k)))
     layer.save(dest)
     return dest
 
@@ -307,7 +323,8 @@ def write_polar_maps(b: Brand, xmap: Path, ymap: Path) -> None:
 
 
 # ============================================================ 4) フィルタグラフ
-def build_filtergraph(b: Brand, duration: float, with_audio: bool = True) -> str:
+def build_filtergraph(b: Brand, duration: float, with_audio: bool = True,
+                     op_input: int | None = None) -> str:
     """with_audio=False のときは音声出力を作らない（--preview で1枚だけ書き出すとき用）。"""
     W, H, fps = b.width, b.height, b.fps
     sw, sh = b.strip_size
@@ -366,10 +383,16 @@ def build_filtergraph(b: Brand, duration: float, with_audio: bool = True) -> str
         f"[spec]format=rgba,colorchannelmixer=aa=0:ar={k:.4f}:ag={k:.4f}:ab={k:.4f}[spec_a]",
         "[bg][spec_a]overlay=0:0:format=rgb:shortest=1[v_spec]",
 
-        # --- 文字レイヤーを重ねる ---
-        "[v_spec][2:v]overlay=0:0:format=rgb:eof_action=repeat[v_txt]",
-
+        # --- 文字レイヤーを重ねる（OPがある間は、OP側が文字を描く）---
+        "[v_spec][2:v]overlay=0:0:format=rgb:eof_action=repeat"
+        + (f":enable='gte(t,{b.op_duration})'" if op_input is not None else "") + "[v_txt]",
     ]
+
+    # --- 冒頭の演出をいちばん上に重ねる（終わったら素通し）---
+    last = "v_txt"
+    if op_input is not None:
+        g.append(f"[v_txt][{op_input}:v]overlay=0:0:format=rgb:eof_action=pass[v_op]")
+        last = "v_op"
 
     # --- 前後フェード（--preview のときは1枚だけなので掛けない）---
     vtail = []
@@ -378,7 +401,7 @@ def build_filtergraph(b: Brand, duration: float, with_audio: bool = True) -> str
     if b.fade_out > 0:
         vtail.append(f"fade=t=out:st={fade_out_st:.3f}:d={b.fade_out}")
     vtail.append("format=yuv420p" if with_audio else "format=rgb24")
-    g.append("[v_txt]" + ",".join(vtail) + "[vout]")
+    g.append(f"[{last}]" + ",".join(vtail) + "[vout]")
 
     if with_audio:
         atail = []
@@ -440,12 +463,25 @@ def render(audio: Path, bg: Path, title: str, subtitle: str, out: Path,
         "-f", "rawvideo", "-pix_fmt", "gray",                         # 4: バーの帯（標準入力）
         "-s", f"{b.spectrum_bars}x{sh}", "-r", str(b.fps), "-i", "pipe:0",
     ]
+    next_input = 5
     if b.is_circle:
         write_polar_maps(b, xmap_pgm, ymap_pgm)
         layers += [xmap_pgm, ymap_pgm]
         cmd += ["-loop", "1", "-framerate", str(b.fps), "-i", str(xmap_pgm),   # 5: xmap
                 "-loop", "1", "-framerate", str(b.fps), "-i", str(ymap_pgm)]   # 6: ymap
-    cmd += ["-filter_complex", build_filtergraph(b, dur, with_audio=preview is None),
+        next_input = 7
+
+    # --- 冒頭の演出。フレームを一度PNGに書き出して連番で読ませる ---
+    op_input, op_dir = None, out.parent / (out.stem + ".op")
+    if b.op_enabled and preview is None:
+        n = op.render_frames(b, text_png, op_dir)
+        print(f"[+] 冒頭の演出を作成しました（{b.op_duration}秒 / {n}枚）")
+        cmd += ["-framerate", str(b.fps), "-i", str(op_dir / "op_%04d.png")]
+        op_input = next_input
+        b.fade_in = 0.0                      # OP自体が黒から始まるので二重にかけない
+
+    cmd += ["-filter_complex",
+            build_filtergraph(b, dur, with_audio=preview is None, op_input=op_input),
             "-map", "[vout]"]
     if preview is not None:
         cmd += ["-frames:v", "1", str(out)]
@@ -478,6 +514,7 @@ def render(audio: Path, bg: Path, title: str, subtitle: str, out: Path,
     if not keep_layers:
         for f in layers:
             f.unlink(missing_ok=True)
+        shutil.rmtree(op_dir, ignore_errors=True)
     print(f"[done] {out} ({out.stat().st_size / 1e6:.1f} MB)")
     return out
 

@@ -125,6 +125,12 @@
       <div class="ctl"><label>高域の持ち上げ (dB/oct) <span class="val" data-for="spectrum_tilt_db_oct"></span></label>
         <input type="range" id="spectrum_tilt_db_oct" min="0" max="12" step="0.5"></div>
 
+      <h2>プレビューと文字</h2>
+      <div class="ctl"><label>プレビューの音量 <span class="val" data-for="preview_volume"></span></label>
+        <input type="range" id="preview_volume" min="0" max="1" step="0.05"></div>
+      <div class="ctl"><label>文字の透明度 <span class="val" data-for="text_opacity"></span></label>
+        <input type="range" id="text_opacity" min="0" max="1" step="0.05"></div>
+
       <h2>文字（配置確認用）</h2>
       <div class="ctl"><label for="title">曲名</label><input type="text" id="title"></div>
       <div class="ctl"><label for="subtitle">作者</label><input type="text" id="subtitle"></div>
@@ -158,20 +164,24 @@ const DEFAULTS = {
   analyser_fft_size:2048, analyser_smoothing:0.72, spectrum_glow:6,
   circle_inner_ratio:0.13, circle_bar_ratio:0.075, circle_mirror:false, circle_ring_alpha:46,
   bar_width_ratio:0.76, bar_height_ratio:0.12,
-  title_position:"corner", scrim_opacity:0.42,
+  title_position:"corner", scrim_opacity:0.42, text_opacity:1,
+  op_enabled:true, op_duration:2.4, op_square_ratio:0.16, op_gap_ratio:0.14,
+  op_line_width:3, op_corner_inset:0.055, op_color:"#ffffff",
   title_color:"#ffffff", subtitle_color:"#d7dbe8", accent_color:"#ff4d4d",
   font_path:null, motion:"drift", fade_in:1.0, fade_out:2.0
 };
 const TEXT_ONLY = { title:"名前", subtitle:"Music by AI × Kotaro" };
+// プレビューだけで使う値（brand.json には出さない）
+const LOCAL_ONLY = { preview_volume: 0.8 };
 const INTS = ["spectrum_bars","circle_ring_alpha","spectrum_min_hz","spectrum_max_hz",
               "spectrum_gain_db","spectrum_glow","analyser_fft_size"];
 const RANGES = ["circle_inner_ratio","circle_bar_ratio","spectrum_bars","spectrum_gap_ratio",
                 "circle_ring_alpha","spectrum_opacity","spectrum_glow","spectrum_gain_db",
                 "spectrum_min_hz","spectrum_max_hz","spectrum_tilt_db_oct",
-                "analyser_smoothing","scrim_opacity"];
+                "analyser_smoothing","scrim_opacity","preview_volume","text_opacity"];
 const TEXTS = ["title","subtitle","channel_name","subscribe_text"];
 
-let state = {...DEFAULTS, ...TEXT_ONLY};
+let state = {...DEFAULTS, ...TEXT_ONLY, ...LOCAL_ONLY};
 const $ = id => document.getElementById(id);
 const cv = $("cv"), ctx = cv.getContext("2d");
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -197,6 +207,7 @@ for (const k of RANGES) $(k).addEventListener("input", e => {
   state[k] = INTS.includes(k) ? parseInt(e.target.value,10) : parseFloat(e.target.value);
   syncToUI();
   applyAnalyser();
+  if (audioEl) audioEl.volume = state.preview_volume;
 });
 $("analyser_fft_size").addEventListener("change", e => {
   state.analyser_fft_size = parseInt(e.target.value,10); syncToUI(); applyAnalyser();
@@ -204,7 +215,7 @@ $("analyser_fft_size").addEventListener("change", e => {
 for (const k of TEXTS) $(k).addEventListener("input", e => { state[k] = e.target.value; syncToUI(); });
 $("circle_mirror").addEventListener("change", e => { state.circle_mirror = e.target.checked; syncToUI(); });
 $("title_position").addEventListener("change", e => { state.title_position = e.target.value; syncToUI(); });
-$("reset").addEventListener("click", () => { state = {...DEFAULTS, ...TEXT_ONLY}; syncToUI(); });
+$("reset").addEventListener("click", () => { state = {...DEFAULTS, ...TEXT_ONLY, ...LOCAL_ONLY}; syncToUI(); });
 
 $("copy").addEventListener("click", async () => {
   const btn = $("copy");
@@ -255,7 +266,7 @@ if (window.claude && window.claude.use){
 }
 $("jsonFile").addEventListener("change", async e => {
   const f = e.target.files[0]; if (!f) return;
-  try{ state = {...DEFAULTS, ...TEXT_ONLY, ...JSON.parse(await f.text())}; syncToUI(); }
+  try{ state = {...DEFAULTS, ...TEXT_ONLY, ...LOCAL_ONLY, ...JSON.parse(await f.text())}; syncToUI(); }
   catch(err){ $("status").textContent = "brand.json を読めませんでした"; }
 });
 
@@ -277,6 +288,7 @@ function useAudio(src, label){
   if (audioEl) audioEl.pause();
   audioEl = new Audio(src);
   audioEl.loop = true; audioEl.crossOrigin = "anonymous";
+  audioEl.volume = state.preview_volume;
   wired = false;
   $("status").textContent = label;
   $("play").textContent = "再生";
@@ -379,7 +391,9 @@ function pill(x, y, w, h, r){
 }
 function drawText(W, H){
   const u = H/1080, m = 52*u;
+  if (state.text_opacity <= 0) return;
   ctx.save();
+  ctx.globalAlpha = state.text_opacity;
   ctx.shadowColor = "rgba(0,0,0,0.72)"; ctx.shadowBlur = 8*u; ctx.shadowOffsetY = 2*u;
   ctx.textBaseline = "alphabetic";
 
@@ -409,14 +423,16 @@ function drawText(W, H){
   ctx.textAlign = "right"; ctx.fillStyle = "#f2f4fa";
   ctx.font = `${Math.round(25*u)}px sans-serif`;
   ctx.fillText(state.subscribe_text, W - m, H - m);
-  const tw = ctx.measureText(state.subscribe_text).width;
-  ctx.font = `${Math.round(23*u)}px sans-serif`;
-  const bw = ctx.measureText(state.subscribe_badge).width + 36*u, bh = 38*u;
-  const bx = W - m - tw - 14*u - bw, by = H - m - bh + 6*u;
-  ctx.fillStyle = state.accent_color;
-  pill(bx, by, bw, bh, bh/2);
-  ctx.fillStyle = "#ffffff"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.fillText(state.subscribe_badge, bx + bw/2, by + bh/2);
+  if (state.subscribe_badge){              // 空にすると赤いバッジは出ない
+    const tw = ctx.measureText(state.subscribe_text).width;
+    ctx.font = `${Math.round(23*u)}px sans-serif`;
+    const bw = ctx.measureText(state.subscribe_badge).width + 36*u, bh = 38*u;
+    const bx = W - m - tw - 14*u - bw, by = H - m - bh + 6*u;
+    ctx.fillStyle = state.accent_color;
+    pill(bx, by, bw, bh, bh/2);
+    ctx.fillStyle = "#ffffff"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText(state.subscribe_badge, bx + bw/2, by + bh/2);
+  }
   ctx.restore();
 }
 
