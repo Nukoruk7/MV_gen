@@ -45,6 +45,6 @@
   "op_square_ratio": 0.16,
   "op_gap_ratio": 0.14,
   "op_line_width": 3,
-  "op_corner_inset": 0.055,
+  "op_corner_inset": 0.035,
   "op_color": "#ffffff"
 }

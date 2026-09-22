@@ -107,7 +107,7 @@ class Brand:
     op_square_ratio: float = 0.16      # 画面高に対する正方形の一辺
     op_gap_ratio: float = 0.14         # 一辺に対する、中点に入れる隙間
     op_line_width: int = 3             # 線の太さ（1080p基準）
-    op_corner_inset: float = 0.055     # パーツが収まる四隅の余白
+    op_corner_inset: float = 0.035     # パーツが収まる四隅の余白（小さいほど外側）
     op_color: str = "#ffffff"
     scrim_opacity: float = 0.42        # 背景に重ねる黒幕の濃さ（文字を読みやすく）
     title_color: str = "#ffffff"
@@ -203,7 +203,8 @@ def draw_text_layer(b: Brand, title: str, subtitle: str, dest: Path) -> Path:
             f = b.font(size)
         return f
 
-    margin = int(52 * unit)
+    # 四隅の枠を出すときは、その内側に収まる余白にする
+    margin = int(max(52 * unit, (b.op_corner_inset * H if b.op_enabled else 0) + 24 * unit))
 
     # --- 円周の細い線（バーの根元を締める）---
     if b.is_circle and b.circle_ring_alpha > 0:
@@ -454,10 +455,17 @@ def render(audio: Path, bg: Path, title: str, subtitle: str, out: Path,
     layers = [text_png, mask_png]
 
     bg_png = out.with_suffix(".bg.png")
-    layers.append(bg_png)
+    static_png = out.with_suffix(".static.png")
+    layers += [bg_png, static_png]
     prepare_background(b, bg, bg_png)
-    draw_text_layer(b, title, subtitle, text_png)
+    draw_text_layer(b, title, subtitle, text_png)   # 文字だけ（OPの演出で使う）
     draw_bar_mask(b, mask_png)
+
+    # 通常表示は「文字＋四隅の枠」。枠はOPのあとも最後まで残る
+    plate = Image.open(text_png).convert("RGBA")
+    if b.op_enabled:
+        plate.alpha_composite(op.corner_frame(b))
+    plate.save(static_png, compress_level=1)
 
     # --- バーの高さを、エディタと同じ計算で求める ---
     print(f"[+] 音声を解析中… ({b.spectrum_bars}本 / {b.spectrum_min_hz}〜{b.spectrum_max_hz}Hz"
@@ -481,7 +489,7 @@ def render(audio: Path, bg: Path, title: str, subtitle: str, out: Path,
         ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-stats",
         "-loop", "1", "-framerate", str(b.fps), "-i", str(bg_png),    # 0: 背景（整形済み）
         "-i", str(audio),                                             # 1: 音声
-        "-i", str(text_png),                                          # 2: 文字レイヤー
+        "-i", str(static_png),                                        # 2: 文字＋四隅の枠
         "-loop", "1", "-framerate", str(b.fps), "-i", str(mask_png),  # 3: バー形状マスク
         "-f", "rawvideo", "-pix_fmt", "gray",                         # 4: バーの帯（標準入力）
         "-s", f"{b.spectrum_bars}x{sh}", "-r", str(b.fps), "-i", "pipe:0",
