@@ -50,7 +50,9 @@ python3 make_video.py --audio assets/song.wav --bg assets/art.png \
 |---|---|
 | `brand.json` | **全動画で共通の設定**（チャンネル名・登録促進テキスト・スペクトラムの形/色/濃さ・解像度など） |
 | `make_video.py` | 1本ぶんの生成。レイヤー描画 → ffmpeg 合成 |
-| `make_thumbnail.py` | **サムネイル画像の生成**。背景の右下に曲名を大きく乗せて `media/<曲>/thumbnail.png` に置く |
+| `make_thumbnail.py` | **サムネイル画像の生成**。背景に曲名を大きく乗せて `media/<曲>/thumbnail.png` に置く |
+| `studio.py` | **アプリをコマンドから操作する**。サブエージェントはこれを使う（下の「サブエージェント」） |
+| `.claude/agents/` | YouTube / Spotify / YouTube Music の担当サブエージェント |
 | `batch.py` | CSV を読んで連続生成。失敗した曲はスキップして続行 |
 | `editor.html` | **ブラウザで円の大きさなどを調整して `brand.json` を書き出すツール**（依存なし・単体で動く） |
 | `brand.demo.json` | 720p・低画質の確認用プリセット（`--brand brand.demo.json` で素早く試せる） |
@@ -180,7 +182,7 @@ ffmpeg の `showfreqs` は使っていません。
 気になる場合は **解析ゲインを下げる**か、**バーの最大長を伸ばして**ください。
 動画の書き出し時にも、1%以上張り付いていると警告を出します。
 
-### つまずきやすい点### つまずきやすい点
+### つまずきやすい点
 - **`blend` の直後には必ず `format=rgb24` を置く。** 省略するとフォーマット交渉で YUV になり、
   `screen` / `multiply` が色差平面にも適用されて画面全体の色が壊れる。
   同じ理由で `overlay` にも `format=rgb` を明示している。
@@ -282,8 +284,95 @@ PUBLIC_URL=http://<サーバーのアドレス>:8000
 | **スタジオ** | 曲（mp3/wav）と背景イラストをアップロードしてライブラリに追加。進捗ログもここ |
 | **ライブラリ** | 曲ごとに「画像を差替 / 見た目を調整 / 動画を作成 / YouTubeへ投稿」 |
 | **動画エディタ** | 上の `editor.html` をそのまま表示。ライブラリの曲を選んで `brand.json` を直接保存できる |
+| **サムネ** | 曲ごとにサムネイルの文字・位置・見た目を編集 |
+| **配信** | Spotify・YouTube Music に出すための曲情報、申請前の点検、一式の書き出し、各サービスでの状況 |
 | **プロンプト** | YouTube説明文のテンプレート、Suno用プロンプトのプリセットとタグ集計 |
-| **アカウント** | YouTube連携の状態、Suno / 自分のチャンネル / YouTube Studio / GitHub へのリンク、保管容量 |
+| **アカウント** | YouTube連携の状態、Suno / 自分のチャンネル / YouTube Studio / YouTube Music / Spotify for Artists / DistroKid / GitHub へのリンク、保管容量 |
+
+## 収益化と配信（Spotify / YouTube Music）
+
+### 先に知っておくこと
+- **Spotify にも YouTube Music にも、個人が曲を上げる API はありません。**
+  ディストリビューター（DistroKid など）経由で配信します。ディストリビューターにも
+  公開 API は無いので、**申請そのものはディストリビューターの画面で手作業**です。
+  このアプリは「申請に要るものを揃えて点検し、一式を書き出し、公開後の状況を記録する」
+  ところまでを受け持ちます。
+- **ディストリビューター選び。** DistroKid は AI 生成の曲を、申告すれば受け付けます。
+  TuneCore（米国）は 100% AI 生成の作品を配信しないと明言しています。
+  どこでも**申請時に AI 使用の申告が必要**で、申告しないと後から収益を取り消されることがあります。
+- **Suno の権利。** 商用に使えるのは**有料プラン（Pro / Premier）に入っている間に作った曲だけ**。
+  あとから加入しても遡りません。2026年9月からダウンロードに月の上限があります（Pro は月20回）。
+- **YouTube の収益化。** 広告収益には登録者 1,000 人 ＋ 12か月で総再生時間 4,000 時間
+  （またはショート 90日で 1,000 万回）が必要です。加えて「不自然なコンテンツ」ポリシーで、
+  テンプレートで量産した変化の乏しい動画は収益化の対象外になります。曲ごとに背景を変える、
+  説明文にその曲だけの内容を書く、短期間に大量に上げない、が大事です。
+- **Content ID の落とし穴。** ディストリビューターで YouTube Content ID を有効にすると、
+  **自分のチャンネルの動画に自分の曲の申し立てが付く**ことがあります。DistroKid では
+  動画ごとに Allowlist で外します（チャンネル丸ごとは外せません）。
+
+### 配信の流れ
+1. 「配信」画面の**共通設定**でアーティスト名・ディストリビューター・Suno のプランを入れる
+2. 曲を選び、ジャンルと公開日を入れる（公開日は **2〜3週間先**がおすすめ。Spotify for Artists で
+   プレイリストに売り込めるのは公開日の7日以上前まで）
+3. **原本（WAV / FLAC）**を入れる。取り込み時に WAV で上げた曲は自動で原本として残っています。
+   MP3 しか無い曲は点検で注意が出ます
+4. 点検に「要修正」が無くなったら**「配信用に書き出す」**。`audio.wav`・正方形の `cover.jpg`・
+   入力欄に写すための `metadata.txt` が ZIP になります
+5. ディストリビューターの画面で申請し（**AI 使用を申告**）、「申請済み」にする
+6. 公開されたら Spotify / YouTube Music の URL を入れる（「探す」ボタンで検索を開けます）
+
+ジャケットは文字の無い背景から中央を正方形に切り抜いて作ります（1000×1000 以上、3000×3000 推奨）。
+動画用の背景は 16:9 なので、正方形の大きい画像があれば「配信用ジャケット」に入れてください。
+
+配信の情報は曲ごとに `media/<曲>/release.json`、原本は `master.wav` などに入ります。
+
+### 自分の公式アーティストチャンネル
+ディストリビューター経由のリリースが **1つ**あれば、自分のチャンネルを公式アーティストチャンネル（OAC）に
+できます。トピックチャンネルと統合され、登録者も合算されます。申請はディストリビューター経由です。
+
+参考:
+[Suno × Warner の変更](https://www.digitalmusicnews.com/2025/12/22/suno-warner-music-deal-changes/) /
+[DistroKid・TuneCore の AI 方針](https://undetectr.com/blog/distrokid-tunecore-cdbaby-ai-policies-compared) /
+[DistroKid のジャケット要件](https://support.distrokid.com/hc/en-us/articles/360013534334-What-Are-the-Requirements-for-Album-Artwork) /
+[DistroKid と Content ID](https://support.distrokid.com/hc/en-us/articles/360013535314-What-is-YouTube-Content-ID) /
+[YouTube 収益化ポリシー](https://support.google.com/youtube/answer/1311392?hl=en) /
+[公式アーティストチャンネル](https://support.google.com/youtube/answer/7336634?hl=en)
+
+## サブエージェント
+
+Claude Code で、このリポジトリを開いて頼むと、内容に応じて担当に振り分けられます
+（`/agents` で一覧を確認できます）。担当はアプリを `studio.py` 経由で操作するので、
+**アプリを起動しておいてください**（`./run.sh`）。
+
+| 担当 | 頼めること |
+|---|---|
+| `youtube-manager` | 動画・サムネイルの作成、YouTube への投稿、再生数の確認、収益化の条件の確認 |
+| `spotify-manager` | 配信用の曲情報の入力、申請前の点検、一式の書き出し、状況の記録、プレイリスト申請文の下書き |
+| `youtube-music-manager` | YouTube Music への掲載の確認と記録、公式アーティストチャンネル、Content ID の対処 |
+
+頼み方の例:
+- 「今週追加した曲の動画を作って、できたら一覧を見せて」
+- 「夜明けのまえにを Spotify に出したい。何が足りない？」
+- 「配信した曲で YouTube Music に載ってないのはどれ？」
+
+**安全のための決まり:** YouTube への投稿は、依頼の中であなたがその曲の投稿を
+はっきり承認したときだけ行います（`studio.py upload` は `--yes` が無いと投稿しません）。
+アーティスト名・公開日・ISRC・URL などは推測で入れず、分からなければ聞き返します。
+`secrets/` と `.env` には触れず、git の操作もしません。モデルは `sonnet` にしてあります
+（各ファイルの `model:` で変えられます）。
+
+### studio.py（コマンドで操作する）
+```bash
+python3 studio.py status                 # アプリと YouTube 連携の状態
+python3 studio.py tracks                 # 全曲の段階と各サービスでの状況
+python3 studio.py video 夜明け           # 曲名の一部でも指定できる
+python3 studio.py upload 夜明け          # 内容の確認だけ。投稿するなら --yes
+python3 studio.py yt-stats               # 再生数など
+python3 studio.py release check 夜明け   # 配信前の点検
+python3 studio.py release export 夜明け  # 配信用の一式を書き出す
+python3 studio.py release mark 夜明け spotify https://open.spotify.com/track/...
+```
+`--json` を付けると JSON で出ます。別のマシンのアプリを操作するときは `STUDIO_URL` を指定します。
 
 ## 投稿用の説明文
 
@@ -418,15 +507,20 @@ MEDIA_ROOT=/srv/music-studio/media
 server/app.py      画面から呼ばれるAPIの入口
 server/store.py    ディスク上の保管場所（MEDIA_ROOT配下）
 server/jobs.py     動画書き出し・投稿をバックグラウンドで走らせる
-server/youtube.py  OAuth連携と動画投稿
+server/youtube.py  OAuth連携と動画投稿・サムネイル設定・再生数
+server/release.py  配信（Spotify / YouTube Music）の準備・点検・書き出し・記録
 server/import_token.py  既存のOAuthファイルを取り込むコマンド
 run.sh             起動スクリプト（初回の用意もこれ1つ）
 deploy/            systemd のユニットファイル
 static/index.html  画面
 editor.html        動画エディタ（単体でも、アプリの中でも動く）
 make_video.py      動画の書き出し本体
+make_thumbnail.py  サムネイルの書き出し
+studio.py          アプリをコマンドから操作する（サブエージェントが使う）
+.claude/agents/    サブエージェントの定義
 ```
 
 トラック1件は `MEDIA_ROOT/<slug>/` にまとまっています
-（`track.json` / `music.mp3` / `cover.png` / `video.mp4` / その曲用の `brand.json`）。
+（`track.json` / `music.mp3` / `cover.png` / `video.mp4` / `thumbnail.png` / その曲用の `brand.json`、
+配信まわりの `release.json` / `master.wav` / `release_cover.png` / `release.zip`）。
 データベースは使っていないので、フォルダごとコピーすれば引っ越せます。

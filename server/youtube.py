@@ -201,6 +201,30 @@ def channel() -> dict:
     }
 
 
+def video_stats(ids: list[str]) -> dict[str, dict]:
+    """投稿した動画の再生数など。youtube.readonly の許可で読める。
+
+    収益や総再生時間は YouTube Analytics API（別の許可）が要るので、ここでは扱わない。
+    """
+    yt = service()
+    if yt is None or not ids:
+        return {}
+    out: dict[str, dict] = {}
+    for i in range(0, len(ids), 50):                     # 1回に50本まで
+        res = yt.videos().list(part="statistics,status,snippet",
+                               id=",".join(ids[i:i + 50])).execute()
+        for it in res.get("items", []):
+            st, sn = it.get("statistics", {}), it.get("snippet", {})
+            out[it["id"]] = {
+                "views": int(st.get("viewCount", 0)),
+                "likes": int(st.get("likeCount", 0)) if "likeCount" in st else None,
+                "comments": int(st.get("commentCount", 0)) if "commentCount" in st else None,
+                "privacy": it.get("status", {}).get("privacyStatus"),
+                "published": sn.get("publishedAt"),
+            }
+    return out
+
+
 def upload(job, rec: dict, video: Path, privacy: str) -> dict:
     """動画を投稿して {id, url} を返す。job のログに進捗を書く。"""
     yt = service()

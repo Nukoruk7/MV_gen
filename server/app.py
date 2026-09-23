@@ -29,7 +29,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,  # noqa
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from starlette.exceptions import HTTPException as StarletteHTTPException  # noqa: E402
 
-from . import jobs, store, youtube  # noqa: E402
+from . import jobs, release, store, youtube  # noqa: E402
 
 import make_thumbnail  # noqa: E402
 import make_video  # noqa: E402
@@ -41,6 +41,11 @@ LINKS = {
     "suno": os.getenv("SUNO_URL", "https://suno.com/create"),
     "github": os.getenv("GITHUB_REPO_URL", "https://github.com/nukolook7-sketch/Music"),
     "youtube_studio": "https://studio.youtube.com",
+    "youtube_music": "https://music.youtube.com",
+    "spotify_artists": "https://artists.spotify.com",
+    "distrokid": "https://distrokid.com/dashboard/",
+    # 自分の動画が Content ID で申し立てられたときに外す場所（動画ごとにしか外せない）
+    "distrokid_allowlist": "https://distrokid.com/youtubeAllowlist",
 }
 
 app = FastAPI(title="music studio", docs_url=None, redoc_url=None)
@@ -125,13 +130,19 @@ def api_track_delete(slug: str):
 
 
 async def save_audio(up: UploadFile, dest: Path) -> None:
-    """mp3はそのまま、それ以外（wav等）はmp3に変換して置く。"""
+    """mp3はそのまま、それ以外（wav等）はmp3に変換して置く。
+
+    動画と YouTube には mp3 で足りるが、Spotify などへの配信には可逆圧縮の
+    原本が要る。WAV / FLAC / AIFF で上げられたときは master.<ext> として残す。
+    """
     raw = dest.with_suffix(".upload" + Path(up.filename or "").suffix.lower())
     with raw.open("wb") as f:
         shutil.copyfileobj(up.file, f)
     if raw.suffix == ".upload.mp3" or raw.name.endswith(".mp3"):
         raw.replace(dest)
         return
+    if raw.suffix in release.LOSSLESS_EXT:
+        release.keep_master(raw, dest.parent)       # mp3 に変換する前に原本を写しておく
     ff = make_video.ffmpeg_exe()
     r = subprocess.run([ff, "-y", "-hide_banner", "-loglevel", "error", "-i", str(raw),
                         "-c:a", "libmp3lame", "-b:a", "320k", str(dest)],
@@ -314,6 +325,126 @@ def api_generate_thumbnail(payload: dict):
     if not name:
         raise bad("サムネイルを作れませんでした")
     return {"ok": True, "file": name}
+
+
+# ================================================================ 配信（Spotify / YouTube Music）
+# 個人が曲を上げられる API はどちらにも無いので、ディストリビューターに出す一式を
+# 整えて書き出し、公開されたかどうかを記録するところまでを受け持つ。
+@app.get("/api/release/overview")
+def api_release_overview():
+    return {"rows": release.overview(), "settings": _release_settings(),
+            "links": {k: LINKS[k] for k in ("distrokid", "spotify_artists", "youtube_music",
+                                            "distrokid_allowlist")}}
+
+
+def _release_settings() -> dict:
+    s = store.settings()
+    return {"release_artist": s.get("release_artist", ""), "release_label": s.get("release_label", ""),
+            "distributor": s.get("distributor", ""), "suno_plan": s.get("suno_plan", ""),
+            "distributors": list(release.DISTRIBUTORS)}
+
+
+@app.post("/api/release/settings")
+def api_release_settings(payload: dict):
+    """全曲共通の既定（アーティスト名など）。曲ごとの値はこれより優先される。"""
+    keep = {k: str(payload[k]).strip() for k in
+            ("release_artist", "release_label", "distributor", "suno_plan") if k in payload}
+    if keep.get("suno_plan") not in (None, "", "free", "pro", "premier"):
+        raise bad("Suno のプランは free / pro / premier のどれかです")
+    store.save_settings(keep)
+    return _release_settings()
+
+
+@app.get("/api/tracks/{slug}/release")
+def api_release_get(slug: str):
+    need(slug)
+    rel = release.load(slug)
+    items = release.check(slug, rel)
+    d = store.track_dir(slug)
+    master = release.master_path(slug)
+    zp = d / "release.zip"
+    return {**rel, "checks": items, "summary": release.summary(items),
+            "search": release.search_links(rel["meta"]),
+            "master": master.name if master else None,
+            "release_cover": (d / "release_cover.png").exists(),
+            "package": {"file": "release.zip", "ts": int(zp.stat().st_mtime)} if zp.exists() else None}
+
+
+@app.post("/api/tracks/{slug}/release")
+def api_release_save(slug: str, payload: dict):
+    need(slug)
+    try:
+        release.save(slug, payload)
+    except ValueError as e:
+        raise bad(str(e))
+    return api_release_get(slug)
+
+
+@app.post("/api/tracks/{slug}/release/export")
+def api_release_export(slug: str):
+    need(slug)
+    try:
+        z = release.export(slug)
+    except ValueError as e:
+        raise bad(str(e))
+    except RuntimeError as e:
+        raise bad(str(e), 500)
+    return {"ok": True, "file": z.name, "size": z.stat().st_size,
+            "url": f"/media/{slug}/{z.name}?ts={int(z.stat().st_mtime)}"}
+
+
+@app.post("/api/tracks/{slug}/master")
+async def api_master(slug: str, file: UploadFile = File(...)):
+    """配信用の原本（WAV / FLAC / AIFF）。動画用の mp3 はそのまま残す。"""
+    need(slug)
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in release.LOSSLESS_EXT:
+        raise bad("原本は WAV / FLAC / AIFF で上げてください（MP3 は非可逆なので配信には向きません）")
+    d = store.track_dir(slug)
+    raw = d / ("upload" + ext)
+    with raw.open("wb") as f:
+        shutil.copyfileobj(file.file, f)
+    try:
+        info = release.probe(raw)
+        if not info["rate"]:
+            raise bad("音声として読めませんでした")
+        master = release.keep_master(raw, d)
+    finally:
+        raw.unlink(missing_ok=True)
+    return {"ok": True, "file": master.name, "info": release.probe(master)}
+
+
+@app.post("/api/tracks/{slug}/release-cover")
+async def api_release_cover(slug: str, file: UploadFile = File(...)):
+    """配信用の正方形ジャケット。動画の背景（16:9）とは別に持てる。"""
+    need(slug)
+    dest = store.track_dir(slug) / "release_cover.png"
+    if await save_image(file, dest):
+        raise bad("画像を読み込めませんでした")
+    return {"ok": True, "plan": release.cover_plan(dest)}
+
+
+@app.delete("/api/tracks/{slug}/release-cover")
+def api_release_cover_delete(slug: str):
+    need(slug)
+    (store.track_dir(slug) / "release_cover.png").unlink(missing_ok=True)
+    return {"ok": True}
+
+
+# ================================================================ YouTube の数字
+@app.get("/api/youtube/stats")
+def api_youtube_stats():
+    """投稿済みの曲ごとの再生数と、チャンネルの概要。"""
+    tracks = [t for t in store.list_tracks() if t.get("youtube_id")]
+    try:
+        stats = youtube.video_stats([t["youtube_id"] for t in tracks])
+    except Exception as e:                                        # noqa: BLE001
+        raise bad(f"YouTube から読めませんでした: {youtube.explain(e)}")
+    return {
+        "channel": youtube.channel(),
+        "videos": [{"slug": t["slug"], "title": t["title"], "url": t["youtube_url"],
+                    **stats.get(t["youtube_id"], {})} for t in tracks],
+    }
 
 
 # ================================================================ 動画の書き出し

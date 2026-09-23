@@ -116,6 +116,8 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--signal)
 .btn{border:1px solid var(--line-2); background:var(--panel-2); color:var(--text); padding:11px 18px; border-radius:99px;
   font-size:14px; font-weight:560; cursor:pointer; display:flex; align-items:center; gap:8px; transition:.15s}
 .btn{text-decoration:none}
+/* hidden 属性を .btn などの display 指定より優先させる */
+[hidden]{display:none!important}
 .btn:hover{border-color:var(--dim)}
 .btn:disabled{opacity:.45; cursor:not-allowed}
 .btn.go{background:var(--grad); color:var(--signal-ink); border-color:transparent;
@@ -200,6 +202,29 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--signal)
    右の調整を送っても見えたままになるよう貼り付けておく */
 #th-main{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}
 #th-main>div:first-child{position:sticky; top:20px}
+/* 配信画面 */
+.rtable{width:100%; border-collapse:collapse; font-size:13px}
+.rtable th{text-align:left; font-weight:500; font-size:11px; letter-spacing:.06em; color:var(--dim);
+  padding:0 10px 8px; border-bottom:1px solid var(--line)}
+.rtable td{padding:10px; border-bottom:1px solid var(--line); vertical-align:middle}
+.rtable tr.pick{cursor:pointer} .rtable tr.pick:hover td{background:var(--panel-2)}
+.rtable tr.sel td{background:var(--signal-soft)}
+.rtable .t{font-weight:600}
+.rtable-wrap{overflow-x:auto}
+.checks{list-style:none; margin:0; padding:0; display:grid; gap:8px}
+.checks li{display:grid; grid-template-columns:20px 1fr; gap:8px; font-size:13px; line-height:1.55}
+.checks li b{font-weight:600} .checks li small{display:block; color:var(--dim); font-size:12px}
+.checks .mk{font-family:var(--mono); text-align:center}
+.checks .ok .mk{color:var(--done)} .checks .warn .mk{color:#e9a23b}
+.checks .error .mk{color:var(--err)} .checks .info .mk{color:var(--dim)}
+.plat{display:grid; grid-template-columns:118px 1fr; gap:8px 12px; align-items:center; margin-bottom:12px}
+.plat .nm{font-size:13px; font-weight:600}
+.plat .row{display:flex; gap:8px; align-items:center; flex-wrap:wrap}
+.plat .row input,.plat .row select{flex:1; min-width:160px}
+.fgrid{display:grid; grid-template-columns:1fr 1fr; gap:0 14px}
+@media (max-width:820px){.fgrid{grid-template-columns:1fr} .plat{grid-template-columns:1fr}}
+#rl-main{grid-template-columns:minmax(0,1fr) minmax(0,1.1fr)}
+@media (max-width:820px){#rl-main{grid-template-columns:1fr}}
 /* 文字の置き場所を選ぶ3×3。画面のどこに出るかがそのまま形で分かるようにする */
 .align-grid{display:grid; grid-template-columns:repeat(3,1fr); gap:6px; max-width:186px; margin-top:6px}
 .align-grid button{display:flex; aspect-ratio:16/9; padding:5px; cursor:pointer;
@@ -273,6 +298,7 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--signal)
     <button data-v="library"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6"/></svg><span>ライブラリ</span></button>
     <button data-v="editor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="9" stroke-dasharray="2 3.2"/></svg><span>動画エディタ</span></button>
     <button data-v="thumb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 15h6"/><path d="M15 11h3"/></svg><span>サムネ</span></button>
+    <button data-v="release"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/><path d="M12 3v3M21 12h-3"/></svg><span>配信</span></button>
     <button data-v="prompts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9h14M5 15h14M10 4L8 20M16 4l-2 16"/></svg><span>プロンプト</span></button>
     <button data-v="account"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.4"/><path d="M4.8 20c1.6-4.2 5-6.4 7.2-6.4s5.6 2.2 7.2 6.4"/></svg><span>アカウント</span></button>
   </nav>
@@ -409,6 +435,120 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--signal)
     </div>
   </section>
 
+  <!-- ============ RELEASE ============ -->
+  <section class="view" id="v-release">
+    <div class="card" style="margin-bottom:18px">
+      <div class="card-h"><div class="step">◎</div><div><h2>配信の共通設定</h2>
+        <p>Spotify・YouTube Music にはディストリビューター経由で出します。ここは全曲の既定で、曲ごとに上書きできます</p></div></div>
+      <div class="card-b">
+        <div class="fgrid">
+          <label class="f"><div class="lab"><span>アーティスト名</span><em>各サービスで表示される名前</em></div>
+            <input type="text" id="rs-artist" placeholder="Kotaro Sound"></label>
+          <label class="f"><div class="lab"><span>レーベル名</span><em>任意 · 空ならアーティスト名になることが多い</em></div>
+            <input type="text" id="rs-label"></label>
+          <label class="f"><div class="lab"><span>ディストリビューター</span><em>AI 作品を受け付けるところを選ぶ</em></div>
+            <select id="rs-dist"></select></label>
+          <label class="f"><div class="lab"><span>Suno のプラン</span><em>曲を作ったときのもの</em></div>
+            <select id="rs-plan"><option value="">（未選択）</option><option value="pro">Pro</option>
+              <option value="premier">Premier</option><option value="free">無料（配信不可）</option></select></label>
+        </div>
+        <div class="actions"><button class="btn go" id="rs-save">共通設定を保存</button>
+          <span class="actions" id="rs-links" style="margin:0"></span></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:18px">
+      <div class="card-h"><div class="step">≡</div><div><h2>配信状況</h2><p>行を押すと、その曲の準備と記録を下で編集できます</p></div>
+        <button class="btn sm ghost" id="rl-refresh" style="margin-left:auto">更新</button></div>
+      <div class="card-b rtable-wrap"><table class="rtable">
+        <thead><tr><th>曲</th><th>公開日</th><th>YouTube</th><th>申請</th><th>Spotify</th><th>YouTube Music</th><th>点検</th></tr></thead>
+        <tbody id="rl-rows"></tbody></table>
+        <div class="empty" id="rl-empty" hidden><h3>まだ曲がありません</h3><div>スタジオで曲を追加すると、ここに並びます。</div></div>
+      </div>
+    </div>
+
+    <div class="two-col" id="rl-main" hidden>
+      <div>
+        <div class="card"><div class="card-h"><div class="step">✓</div><div><h2>申請前の点検</h2><p id="rl-title">—</p></div></div>
+          <div class="card-b">
+            <ul class="checks" id="rl-checks"></ul>
+            <div class="actions">
+              <button class="btn go" id="rl-export">配信用に書き出す</button>
+              <a class="btn ghost" id="rl-download" hidden>ZIP をダウンロード</a>
+            </div>
+            <div class="fieldhint">WAV・正方形の JPG・入力欄に写すためのメタデータを1つの ZIP にまとめます。
+              これをディストリビューターの申請画面で上げてください（申請の API は無いので、そこは手作業です）。</div>
+            <div class="actions">
+              <button class="btn sm ghost" id="rl-master-pick">原本（WAV/FLAC）を差し替え</button>
+              <button class="btn sm ghost" id="rl-cover-pick">配信用ジャケットを入れる</button>
+              <button class="btn sm ghost" id="rl-cover-del" hidden>配信用ジャケットを外す</button>
+              <input type="file" id="rl-master-file" accept=".wav,.flac,.aiff,.aif,audio/wav,audio/flac" hidden>
+              <input type="file" id="rl-cover-file" accept="image/*" hidden>
+            </div>
+          </div>
+        </div>
+        <div class="card" style="margin-top:18px"><div class="card-h"><div class="step">↗</div><div><h2>各サービスでの状況</h2>
+          <p>公開された URL を入れると「公開中」になります</p></div></div>
+          <div class="card-b">
+            <div class="plat"><div class="nm">申請</div><div class="row">
+              <select id="rp-distributor"><option value="none">未申請</option><option value="submitted">申請済み（審査中）</option>
+                <option value="live">配信開始</option><option value="rejected">却下された</option></select></div>
+              <div></div><div class="row"><input type="text" id="rp-distributor-note" placeholder="メモ（却下の理由など）"></div></div>
+            <div class="plat"><div class="nm">Spotify</div><div class="row">
+              <input type="url" id="rp-spotify" placeholder="https://open.spotify.com/track/…">
+              <a class="btn sm ghost" id="rp-spotify-find" target="_blank" rel="noopener">探す ↗</a></div></div>
+            <div class="plat"><div class="nm">YouTube Music</div><div class="row">
+              <input type="url" id="rp-ytm" placeholder="https://music.youtube.com/watch?v=…">
+              <a class="btn sm ghost" id="rp-ytm-find" target="_blank" rel="noopener">探す ↗</a></div></div>
+            <div class="actions"><button class="btn go" id="rp-save">状況を保存</button></div>
+          </div>
+        </div>
+      </div>
+      <div>
+        <div class="card"><div class="card-h"><div class="step">i</div><div><h2>この曲のメタデータ</h2>
+          <p>ディストリビューターの入力欄と同じ並びです。空欄は共通設定の値が使われます</p></div></div>
+          <div class="card-b">
+            <div class="fgrid">
+              <label class="f"><div class="lab"><span>アーティスト名</span><em>必須</em></div><input type="text" id="rm-artist"></label>
+              <label class="f"><div class="lab"><span>曲名</span><em>必須</em></div><input type="text" id="rm-title"></label>
+              <label class="f"><div class="lab"><span>バージョン</span><em>任意 · Lo-Fi Ver. など</em></div><input type="text" id="rm-version"></label>
+              <label class="f"><div class="lab"><span>公開日</span><em>必須 · 2〜3週間先がおすすめ</em></div><input type="date" id="rm-release_date"></label>
+              <label class="f"><div class="lab"><span>ジャンル</span><em>必須</em></div><input type="text" id="rm-genre" list="rm-genres" placeholder="Electronic"></label>
+              <label class="f"><div class="lab"><span>サブジャンル</span><em>任意</em></div><input type="text" id="rm-subgenre" placeholder="Lo-Fi"></label>
+              <label class="f"><div class="lab"><span>作曲者</span><em>任意 · 本名を求められることがある</em></div><input type="text" id="rm-composer"></label>
+              <label class="f"><div class="lab"><span>作詞者</span><em>任意</em></div><input type="text" id="rm-lyricist"></label>
+              <label class="f"><div class="lab"><span>ISRC</span><em>任意 · ディストリビューターが発行</em></div><input type="text" id="rm-isrc"></label>
+              <label class="f"><div class="lab"><span>UPC</span><em>任意 · 同上</em></div><input type="text" id="rm-upc"></label>
+              <label class="f"><div class="lab"><span>ディストリビューター</span><em>この曲だけ変えるとき</em></div><select id="rm-distributor"></select></label>
+              <label class="f"><div class="lab"><span>作ったときの Suno プラン</span><em>商用可否に関わる</em></div>
+                <select id="rm-suno_plan"><option value="">（未選択）</option><option value="pro">Pro</option>
+                  <option value="premier">Premier</option><option value="free">無料（配信不可）</option></select></label>
+              <label class="f"><div class="lab"><span>AI ツール</span><em>申請時に申告する</em></div><input type="text" id="rm-ai_tool"></label>
+              <label class="f"><div class="lab"><span>モデル</span><em>任意 · v6 など</em></div><input type="text" id="rm-ai_model"></label>
+            </div>
+            <datalist id="rm-genres"><option>Electronic</option><option>Hip Hop/Rap</option><option>Pop</option>
+              <option>J-Pop</option><option>Ambient</option><option>Soundtrack</option><option>Jazz</option>
+              <option>Classical</option><option>Rock</option><option>R&amp;B/Soul</option><option>Dance</option></datalist>
+            <label class="f" style="flex-direction:row;align-items:center;gap:10px">
+              <input type="checkbox" id="rm-ai_generated" style="width:auto;margin:0"><span>AI で生成した（申請時に必ず申告）</span></label>
+            <label class="f" style="flex-direction:row;align-items:center;gap:10px">
+              <input type="checkbox" id="rm-instrumental" style="width:auto;margin:0"><span>インスト（歌なし）</span></label>
+            <label class="f" style="flex-direction:row;align-items:center;gap:10px">
+              <input type="checkbox" id="rm-explicit" style="width:auto;margin:0"><span>露骨な表現を含む</span></label>
+            <div id="rm-vocal">
+              <label class="f"><div class="lab"><span>歌詞の言語</span></div>
+                <select id="rm-language"><option value="ja">日本語</option><option value="en">英語</option>
+                  <option value="ko">韓国語</option><option value="zh">中国語</option><option value="other">その他</option></select></label>
+              <label class="f"><div class="lab"><span>歌詞</span><em>任意 · Spotify などに表示される</em></div>
+                <textarea id="rm-lyrics" rows="6"></textarea></label>
+            </div>
+            <div class="actions"><button class="btn go" id="rm-save">メタデータを保存</button></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- ============ PROMPTS ============ -->
   <section class="view" id="v-prompts">
     <div class="card" style="margin-bottom:20px">
@@ -499,6 +639,7 @@ $('#tabs').onclick = e => { const b = e.target.closest('button'); if(!b) return;
   if(b.dataset.v==='account') loadAccount();
   if(b.dataset.v==='editor') showEditor();
   if(b.dataset.v==='thumb') loadThumbTracks();
+  if(b.dataset.v==='release') loadRelease();
 };
 
 /* ---------- 動画エディタ(editor.html を iframe で表示。保存した brand.json が以後の動画作成に使われる) ---------- */
@@ -609,6 +750,116 @@ $('#th-reset').onclick = async () => {
     await loadThumb(); toast('既定に戻しました');
   }catch(e){ toast(e.message, true); }
 };
+
+/* ---------- 配信(Spotify / YouTube Music はディストリビューター経由) ---------- */
+const RS_ST = {none:['未',''], submitted:['申請済','run'], live:['公開中','done'], rejected:['却下','error']};
+const RM_TEXT = ['artist','title','version','release_date','genre','subgenre','composer','lyricist',
+                 'isrc','upc','distributor','suno_plan','ai_tool','ai_model','language','lyrics'];
+const RM_BOOL = ['ai_generated','instrumental','explicit'];
+let rlSlug = '', rlLinks = {};
+const chip = (st, url) => { const [t,c] = RS_ST[st] || RS_ST.none;
+  const inner = `<span class="pill ${c}">${t}</span>`;
+  return url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${inner}</a>` : inner; };
+
+async function loadRelease(){
+  let d; try{ d = await api('/api/release/overview'); }catch(e){ return; }
+  const st = d.settings;
+  const opts = ['<option value="">（未選択）</option>',
+    ...st.distributors.map(x=>`<option>${esc(x)}</option>`)].join('');
+  $('#rs-dist').innerHTML = opts; $('#rm-distributor').innerHTML = opts;
+  $('#rs-artist').value = st.release_artist; $('#rs-label').value = st.release_label;
+  $('#rs-dist').value = st.distributor; $('#rs-plan').value = st.suno_plan;
+  const L = d.links;
+  $('#rs-links').innerHTML = [['DistroKid', L.distrokid], ['Spotify for Artists', L.spotify_artists],
+    ['YouTube Music', L.youtube_music], ['Content ID の除外', L.distrokid_allowlist]]
+    .map(([t,u]) => `<a class="btn sm ghost" href="${u}" target="_blank" rel="noopener">${t} ↗</a>`).join('');
+
+  $('#rl-empty').hidden = d.rows.length > 0;
+  $('#rl-rows').innerHTML = d.rows.map(r => {
+    const c = r.checks, p = r.platforms;
+    const chk = c.error ? `<span class="pill error">要修正 ${c.error}</span>`
+              : c.warn ? `<span class="pill">注意 ${c.warn}</span>` : `<span class="pill done">準備OK</span>`;
+    return `<tr class="pick ${r.slug===rlSlug?'sel':''}" data-s="${r.slug}">
+      <td class="t">${esc(r.title)}</td><td>${esc(r.release_date||'—')}</td>
+      <td>${chip(r.youtube.status, r.youtube.url)}</td><td>${chip(p.distributor.status)}</td>
+      <td>${chip(p.spotify.status, p.spotify.url)}</td><td>${chip(p.youtube_music.status, p.youtube_music.url)}</td>
+      <td>${chk}</td></tr>`; }).join('');
+  if(!d.rows.some(r=>r.slug===rlSlug)) rlSlug = d.rows[0]?.slug || '';
+  if(rlSlug) loadReleaseTrack(); else $('#rl-main').hidden = true;
+}
+$('#rl-rows').onclick = e => { const tr = e.target.closest('tr.pick');
+  if(!tr || e.target.closest('a')) return;
+  rlSlug = tr.dataset.s;
+  for(const x of $('#rl-rows').children) x.classList.toggle('sel', x===tr);
+  loadReleaseTrack(); };
+$('#rl-refresh').onclick = loadRelease;
+
+async function loadReleaseTrack(){
+  let d; try{ d = await api('/api/tracks/'+rlSlug+'/release'); }catch(e){ toast(e.message,true); return; }
+  $('#rl-main').hidden = false;
+  const m = d.meta;
+  $('#rl-title').textContent = m.title + (d.master ? ' · 原本 '+d.master : ' · 原本なし（mp3のみ）');
+  const mk = {ok:'✓', warn:'!', error:'✕', info:'i'};
+  $('#rl-checks').innerHTML = d.checks.map(c =>
+    `<li class="${c.level}"><span class="mk">${mk[c.level]}</span><div><b>${esc(c.label)}</b>
+      ${c.detail?`<small>${esc(c.detail)}</small>`:''}</div></li>`).join('');
+  $('#rl-export').disabled = d.summary.error > 0;
+  const dl = $('#rl-download');
+  dl.hidden = !d.package;
+  if(d.package) dl.href = `/media/${rlSlug}/${d.package.file}?ts=${d.package.ts}`;
+  $('#rl-cover-del').hidden = !d.release_cover;
+
+  for(const k of RM_TEXT) $('#rm-'+k).value = m[k] ?? '';
+  for(const k of RM_BOOL) $('#rm-'+k).checked = !!m[k];
+  $('#rm-vocal').hidden = !!m.instrumental;
+
+  const p = d.platforms;
+  $('#rp-distributor').value = p.distributor.status;
+  $('#rp-distributor-note').value = p.distributor.note;
+  $('#rp-spotify').value = p.spotify.url; $('#rp-ytm').value = p.youtube_music.url;
+  $('#rp-spotify-find').href = d.search.spotify; $('#rp-ytm-find').href = d.search.youtube_music;
+}
+$('#rm-instrumental').onchange = e => { $('#rm-vocal').hidden = e.target.checked; };
+
+const postJSON = (url, body) => api(url, {method:'POST', headers:{'Content-Type':'application/json'},
+                                          body:JSON.stringify(body)});
+$('#rs-save').onclick = async () => {
+  try{ await postJSON('/api/release/settings', {release_artist:$('#rs-artist').value,
+         release_label:$('#rs-label').value, distributor:$('#rs-dist').value, suno_plan:$('#rs-plan').value});
+       toast('共通設定を保存しました'); loadRelease(); }catch(e){ toast(e.message,true); } };
+$('#rm-save').onclick = async () => {
+  const meta = {};
+  for(const k of RM_TEXT) meta[k] = $('#rm-'+k).value;
+  for(const k of RM_BOOL) meta[k] = $('#rm-'+k).checked;
+  try{ await postJSON('/api/tracks/'+rlSlug+'/release', {meta}); toast('メタデータを保存しました');
+       loadRelease(); }catch(e){ toast(e.message,true); } };
+$('#rp-save').onclick = async () => {
+  const platforms = {distributor:{status:$('#rp-distributor').value, note:$('#rp-distributor-note').value},
+                     spotify:{url:$('#rp-spotify').value}, youtube_music:{url:$('#rp-ytm').value}};
+  // URL を消したら「未」に戻す（入っているときはサーバー側で公開中にする）
+  if(!platforms.spotify.url) platforms.spotify.status = 'none';
+  if(!platforms.youtube_music.url) platforms.youtube_music.status = 'none';
+  try{ await postJSON('/api/tracks/'+rlSlug+'/release', {platforms}); toast('状況を保存しました');
+       loadRelease(); }catch(e){ toast(e.message,true); } };
+$('#rl-export').onclick = async () => {
+  toast('書き出しています…');
+  try{ const r = await api('/api/tracks/'+rlSlug+'/release/export', {method:'POST'});
+       toast(`書き出しました（${(r.size/1e6).toFixed(1)} MB）`); await loadReleaseTrack();
+       $('#rl-download').click(); }catch(e){ toast(e.message,true); } };
+
+async function uploadTo(url, file, label){
+  const fd = new FormData(); fd.append('file', file); toast(label+'をアップロード中…');
+  try{ await api(url, {method:'POST', body:fd}); toast(label+'を入れました'); loadRelease(); }
+  catch(e){ toast(e.message,true); } }
+$('#rl-master-pick').onclick = () => { $('#rl-master-file').value=''; $('#rl-master-file').click(); };
+$('#rl-master-file').onchange = e => e.target.files[0] &&
+  uploadTo('/api/tracks/'+rlSlug+'/master', e.target.files[0], '原本');
+$('#rl-cover-pick').onclick = () => { $('#rl-cover-file').value=''; $('#rl-cover-file').click(); };
+$('#rl-cover-file').onchange = e => e.target.files[0] &&
+  uploadTo('/api/tracks/'+rlSlug+'/release-cover', e.target.files[0], '配信用ジャケット');
+$('#rl-cover-del').onclick = async () => {
+  try{ await api('/api/tracks/'+rlSlug+'/release-cover', {method:'DELETE'}); loadRelease(); }
+  catch(e){ toast(e.message,true); } };
 
 /* ---------- 説明文テンプレート([TITLE]/[NOTE] を差し込む定型文) ---------- */
 let DESC_TEMPLATE = '';
@@ -829,6 +1080,9 @@ async function loadAccount(){
     ['Suno で作曲', l.suno],
     ['自分のチャンネル', chUrl],
     ['YouTube Studio', l.youtube_studio],
+    ['YouTube Music', l.youtube_music],
+    ['Spotify for Artists', l.spotify_artists],
+    ['DistroKid', l.distrokid],
     ['GitHub リポジトリ', l.github],
   ].map(([t,u]) => `<a class="btn" href="${u}" target="_blank" rel="noopener">${t} ↗</a>`).join('');
 
