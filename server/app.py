@@ -29,7 +29,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,  # noqa
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from starlette.exceptions import HTTPException as StarletteHTTPException  # noqa: E402
 
-from . import jobs, release, store, youtube  # noqa: E402
+from . import imagegen, jobs, release, store, youtube  # noqa: E402
 
 import make_thumbnail  # noqa: E402
 import make_video  # noqa: E402
@@ -431,6 +431,76 @@ def api_release_cover_delete(slug: str):
     return {"ok": True}
 
 
+# ================================================================ イラスト（Gemini API）
+@app.get("/api/art/status")
+def api_art_status():
+    return imagegen.status()
+
+
+@app.post("/api/art/style")
+def api_art_style(payload: dict):
+    """チャンネル共通の画風。曲ごとの場面と組み合わせてプロンプトになる。"""
+    imagegen.save_style(payload.get("style", ""))
+    return imagegen.status()
+
+
+@app.get("/api/tracks/{slug}/art")
+def api_art_get(slug: str):
+    need(slug)
+    return {**imagegen.track_art(slug), "status": imagegen.status()}
+
+
+@app.post("/api/tracks/{slug}/art/scene")
+def api_art_scene(slug: str, payload: dict):
+    need(slug)
+    imagegen.save_scene(slug, payload.get("scene", ""))
+    return imagegen.track_art(slug)
+
+
+@app.post("/api/tracks/{slug}/art/generate")
+def api_art_generate(slug: str, payload: dict):
+    """候補を1枚作る。数十秒かかるのでジョブで走らせる。料金が掛かる操作。"""
+    need(slug)
+    kind = payload.get("kind", "cover")
+    if kind not in imagegen.KINDS:
+        raise bad("kind は cover か background です")
+    if kind == "background" and not payload.get("reference"):
+        raise bad("背景は元にするジャケットを選んでから作ります")
+    if not imagegen.api_key():
+        raise bad("GEMINI_API_KEY が設定されていません。README の手順で .env に入れてください")
+    if jobs.running_for(slug):
+        raise bad("この曲の処理がすでに動いています")
+    scene = payload.get("scene")
+    if scene is not None:
+        imagegen.save_scene(slug, scene)
+
+    def work(job: jobs.Job):
+        job.log(f"=== イラストを作成（{'ジャケット' if kind == 'cover' else '動画の背景'}）")
+        imagegen.generate(slug, kind, scene=scene, reference=payload.get("reference"), log=job.log)
+        job.log(f"[+] 今月の目安 ${imagegen.usage()['usd']:.2f} / ${imagegen.budget_usd():.2f}")
+
+    return {"job_id": jobs.start("art", slug, work).id}
+
+
+@app.post("/api/tracks/{slug}/art/{item_id}/adopt")
+def api_art_adopt(slug: str, item_id: str, payload: dict):
+    need(slug)
+    target = payload.get("target", "")
+    try:
+        imagegen.adopt(slug, item_id, target)
+    except imagegen.ImageGenError as e:
+        raise bad(str(e))
+    thumb = refresh_thumbnail(slug) if target == "background" else None   # 背景が変わったらサムネも
+    return {"ok": True, "thumbnail": thumb, **imagegen.track_art(slug)}
+
+
+@app.delete("/api/tracks/{slug}/art/{item_id}")
+def api_art_delete(slug: str, item_id: str):
+    need(slug)
+    imagegen.delete(slug, item_id)
+    return imagegen.track_art(slug)
+
+
 # ================================================================ YouTube の数字
 @app.get("/api/youtube/stats")
 def api_youtube_stats():
@@ -610,6 +680,7 @@ def api_accounts():
         },
         "ffmpeg": ff,
         "video_font": font,
+        "gemini": {k: v for k, v in imagegen.status().items() if k in ("configured", "model", "usage")},
         "storage": {**store.disk_usage(), "delete_after_upload": DELETE_AFTER_UPLOAD},
         "links": LINKS,
         "version": version,

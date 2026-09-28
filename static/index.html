@@ -202,6 +202,22 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--signal)
    右の調整を送っても見えたままになるよう貼り付けておく */
 #th-main{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}
 #th-main>div:first-child{position:sticky; top:20px}
+/* イラスト画面 */
+.art-grid{display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:16px; align-items:start}
+.art-card{border:1px solid var(--line); border-radius:14px; background:var(--panel); overflow:hidden;
+  display:flex; flex-direction:column}
+.art-card img{width:100%; display:block; background:var(--panel-3); object-fit:cover}
+.art-card img.sq{aspect-ratio:1/1} .art-card img.wd{aspect-ratio:16/9}
+.art-card .meta{padding:10px 12px 4px; font-size:12px; color:var(--dim); display:flex; gap:8px;
+  flex-wrap:wrap; align-items:center}
+.art-card .meta b{color:var(--text); font-weight:600; font-size:13px}
+.art-card .do{padding:8px 12px 12px; display:flex; gap:6px; flex-wrap:wrap; margin-top:auto}
+.art-card details{padding:0 12px; font-size:11.5px; color:var(--dim)}
+.art-card details p{margin:4px 0 8px; line-height:1.5; word-break:break-word}
+.meter{height:6px; border-radius:99px; background:var(--line); overflow:hidden; margin-top:6px}
+.meter i{display:block; height:100%; background:var(--signal)}
+#art-log{font-family:var(--mono); font-size:12px; color:var(--dim); min-height:18px; margin-top:8px;
+  white-space:pre-wrap; word-break:break-word}
 /* 配信画面 */
 .rtable{width:100%; border-collapse:collapse; font-size:13px}
 .rtable th{text-align:left; font-weight:500; font-size:11px; letter-spacing:.06em; color:var(--dim);
@@ -297,6 +313,7 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--signal)
     <button data-v="studio" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg><span>スタジオ</span></button>
     <button data-v="library"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6"/></svg><span>ライブラリ</span></button>
     <button data-v="editor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="9" stroke-dasharray="2 3.2"/></svg><span>動画エディタ</span></button>
+    <button data-v="art"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/><path d="M17 3l1 2 2 1-2 1-1 2-1-2-2-1 2-1z"/></svg><span>イラスト</span></button>
     <button data-v="thumb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 15h6"/><path d="M15 11h3"/></svg><span>サムネ</span></button>
     <button data-v="release"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/><path d="M12 3v3M21 12h-3"/></svg><span>配信</span></button>
     <button data-v="prompts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9h14M5 15h14M10 4L8 20M16 4l-2 16"/></svg><span>プロンプト</span></button>
@@ -377,6 +394,48 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--signal)
   <!-- ============ VIDEO EDITOR ============ -->
   <section class="view" id="v-editor">
     <iframe id="editor-frame" title="動画エディタ"></iframe>
+  </section>
+
+  <!-- ============ ART ============ -->
+  <section class="view" id="v-art">
+    <div class="section-head"><div class="eyebrow">art · Gemini でイラストを作る</div>
+      <select id="art-slug" style="max-width:320px"></select></div>
+
+    <div class="card" style="margin-bottom:18px" id="art-setup" hidden>
+      <div class="card-h"><div class="step">!</div><div><h2>Gemini API キーが未設定です</h2>
+        <p>README の「イラストを作る（Gemini）」の手順でキーを作り、<code>.env</code> に
+          <code>GEMINI_API_KEY=…</code> を入れてアプリを起動し直してください</p></div></div>
+    </div>
+
+    <div class="two-col" style="margin-bottom:18px">
+      <div class="card"><div class="card-h"><div class="step">✎</div><div><h2>この曲の場面</h2>
+        <p>何を描くか。曲の雰囲気から下書きしてあります。英語のほうが安定します</p></div></div>
+        <div class="card-b">
+          <textarea id="art-scene" rows="4"></textarea>
+          <div class="fieldhint">文字は描かせません（曲名はサムネイルで乗せます）。画面中央に円のスペクトラム、
+            四隅に文字が乗る前提の構図を自動で頼みます。「〇〇（実在の作家）風」は避けてください。</div>
+          <div class="actions">
+            <button class="btn go" id="art-gen">ジャケットを作る</button>
+            <span class="pill" id="art-state">—</span>
+          </div>
+          <div id="art-log"></div>
+        </div>
+      </div>
+      <div class="card"><div class="card-h"><div class="step">◐</div><div><h2>チャンネル共通の画風</h2>
+        <p>全曲に付く画風。固定しておくとチャンネルとして覚えてもらいやすくなります</p></div></div>
+        <div class="card-b">
+          <textarea id="art-style" rows="3"></textarea>
+          <div class="actions"><button class="btn ghost" id="art-style-save">画風を保存</button></div>
+          <div class="fieldhint" id="art-usage">—</div>
+          <div class="meter"><i id="art-meter" style="width:0"></i></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section-head"><div class="eyebrow">候補 · 使うものを選ぶ</div></div>
+    <div class="art-grid" id="art-items"></div>
+    <div class="empty" id="art-empty" hidden><h3>まだ候補がありません</h3>
+      <div>「ジャケットを作る」で正方形の元絵を作り、気に入ったものから動画の背景を作ります。</div></div>
   </section>
 
   <!-- ============ THUMBNAIL ============ -->
@@ -639,6 +698,7 @@ $('#tabs').onclick = e => { const b = e.target.closest('button'); if(!b) return;
   if(b.dataset.v==='account') loadAccount();
   if(b.dataset.v==='editor') showEditor();
   if(b.dataset.v==='thumb') loadThumbTracks();
+  if(b.dataset.v==='art') loadArtTracks();
   if(b.dataset.v==='release') loadRelease();
 };
 
@@ -651,6 +711,94 @@ function showEditor(){
   _editorSlug = '';
 }
 window.openInEditor = slug => { _editorSlug = slug; $('#tabs button[data-v="editor"]').click(); };
+
+/* ---------- イラスト(Gemini API。候補を作って、使うものを選ぶ) ---------- */
+let artSlug = '', artBusy = false, artStatus = null;
+const usd = v => '$' + Number(v).toFixed(v < 1 ? 3 : 2);
+
+async function loadArtTracks(){
+  let ts; try{ ts = await api('/api/tracks'); }catch(e){ return; }
+  $('#art-slug').innerHTML = ts.map(t => `<option value="${t.slug}">${esc(t.title)}</option>`).join('');
+  if(!ts.some(t => t.slug === artSlug)) artSlug = ts[0]?.slug || '';
+  $('#art-slug').value = artSlug;
+  if(artSlug) loadArt();
+}
+$('#art-slug').onchange = e => { artSlug = e.target.value; $('#art-log').textContent = ''; loadArt(); };
+
+function showArtStatus(st){
+  artStatus = st;
+  $('#art-setup').hidden = st.configured;
+  const u = st.usage;
+  $('#art-usage').textContent = `${st.model} · 今月 ${usd(u.usd)} / 目安 ${usd(u.budget_usd)}（${u.images} 枚）` +
+    ` · ジャケット ${st.sizes.cover} 約 ${usd(st.estimate_usd.cover)}、背景 ${st.sizes.background} 約 ${usd(st.estimate_usd.background)}`;
+  $('#art-meter').style.width = Math.min(100, u.usd / Math.max(u.budget_usd, 0.01) * 100) + '%';
+  if(document.activeElement !== $('#art-style')) $('#art-style').value = st.style;
+  $('#art-gen').textContent = `ジャケットを作る（約 ${usd(st.estimate_usd.cover)}）`;
+  $('#art-gen').disabled = !st.configured || artBusy;
+}
+
+async function loadArt(){
+  let d; try{ d = await api('/api/tracks/'+artSlug+'/art'); }catch(e){ toast(e.message,true); return; }
+  showArtStatus(d.status);
+  if(document.activeElement !== $('#art-scene')) $('#art-scene').value = d.scene;
+  $('#art-empty').hidden = d.items.length > 0;
+  const bg = usd(d.status.estimate_usd.background), off = !d.status.configured || artBusy;
+  $('#art-items').innerHTML = d.items.map(i => {
+    const used = i.used_as.map(u => `<span class="pill done">${u==='release_cover'?'ジャケットに使用中':'背景に使用中'}</span>`).join('');
+    const acts = i.kind === 'cover'
+      ? `<button class="btn sm" onclick="artAdopt('${i.id}','release_cover')">配信用ジャケットに使う</button>
+         <button class="btn sm ghost" ${off?'disabled':''} onclick="artGenerate('background','${i.id}')">これから背景を作る（約 ${bg}）</button>`
+      : `<button class="btn sm" onclick="artAdopt('${i.id}','background')">動画の背景に使う</button>`;
+    return `<div class="art-card">
+      <a href="${i.url}" target="_blank" rel="noopener"><img class="${i.kind==='cover'?'sq':'wd'}" src="${i.url}" loading="lazy" alt=""></a>
+      <div class="meta"><b>${i.kind==='cover'?'ジャケット':'動画の背景'}</b>${i.width}×${i.height} · ${usd(i.cost_usd)}${used}</div>
+      <details><summary>プロンプト</summary><p>${esc(i.prompt)}</p><p>${esc(i.model)}</p></details>
+      <div class="do">${acts}<button class="del" title="削除" onclick="artDelete('${i.id}')">✕</button></div></div>`;
+  }).join('');
+}
+
+async function artGenerate(kind, reference){
+  if(artBusy) return;
+  const body = {kind, reference: reference || null};
+  if(kind === 'cover') body.scene = $('#art-scene').value;
+  let r; try{ r = await api('/api/tracks/'+artSlug+'/art/generate',
+    {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}); }
+  catch(e){ toast(e.message,true); return; }
+  artBusy = true; $('#art-state').className = 'pill run'; $('#art-state').textContent = '作っています';
+  loadArt();
+  const slug = artSlug;
+  // 数十秒かかる。終わるまでログの最後の行を見せる
+  for(;;){
+    await new Promise(res => setTimeout(res, 1500));
+    let j; try{ j = await api('/api/jobs/'+r.job_id); }catch(e){ break; }
+    const last = j.logs.filter(l => !l.startsWith('[+] プロンプト')).slice(-1)[0] || '';
+    if(slug === artSlug) $('#art-log').textContent = last;
+    if(j.status === 'running') continue;
+    artBusy = false;
+    const err = j.logs.find(l => l.startsWith('✖'));
+    $('#art-state').className = 'pill ' + (j.status === 'done' ? 'done' : 'error');
+    $('#art-state').textContent = j.status === 'done' ? 'できました' : '失敗しました';
+    if(err) toast(err.replace(/^✖ (エラー: )?/, ''), true); else toast('候補ができました');
+    break;
+  }
+  artBusy = false;
+  if(slug === artSlug) loadArt();
+}
+window.artGenerate = artGenerate;
+$('#art-gen').onclick = () => artGenerate('cover');
+window.artAdopt = async (id, target) => {
+  try{ await api(`/api/tracks/${artSlug}/art/${id}/adopt`,
+         {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({target})});
+       toast(target === 'background' ? '動画の背景にしました（サムネイルも作り直しました）' : '配信用ジャケットにしました');
+       loadArt(); }catch(e){ toast(e.message,true); } };
+window.artDelete = async id => {
+  if(!confirm('この候補を消しますか？（使用中のジャケットや背景はそのまま残ります）')) return;
+  try{ await api(`/api/tracks/${artSlug}/art/${id}`, {method:'DELETE'}); loadArt(); }
+  catch(e){ toast(e.message,true); } };
+$('#art-style-save').onclick = async () => {
+  try{ showArtStatus(await api('/api/art/style', {method:'POST', headers:{'Content-Type':'application/json'},
+         body:JSON.stringify({style:$('#art-style').value})})); toast('画風を保存しました'); }
+  catch(e){ toast(e.message,true); } };
 
 /* ---------- サムネの文字(曲ごとの上書きを thumb.json に保存する) ---------- */
 const TH_LOOK = ['thumb_title_scale','thumb_title_width','thumb_title_lines','thumb_scrim','thumb_rule'];
@@ -1135,6 +1283,9 @@ async function loadAccount(){
   $('#env-body').innerHTML = `
     <div class="kv" style="border:0"><span>ffmpeg（動画化）</span>${a.ffmpeg?'<span class="badge ok">利用可</span>':'<span class="badge no">未検出</span>'}</div>
     <div class="kv"><span>日本語フォント（動画の文字）</span>${a.video_font?'<span class="badge ok" title="'+esc(a.video_font)+'">利用可</span>':'<span class="badge no">未検出</span>'}</div>
+    <div class="kv"><span>Gemini（イラスト）</span>${a.gemini.configured
+      ? `<b>${esc(a.gemini.model)} · 今月 $${a.gemini.usage.usd.toFixed(2)} / $${a.gemini.usage.budget_usd.toFixed(2)}</b>`
+      : '<span class="badge no">キー未設定</span>'}</div>
     <div class="kv"><span>保管場所</span><b style="max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(st.root||'')}">${esc(st.root||'—')}</b></div>
     <div class="kv"><span>使用量 / 空き</span><b>${st.used_mb??'—'} MB / ${st.free_gb??'—'} GB</b></div>
     <div class="kv"><span>投稿後に動画を削除</span>${st.delete_after_upload?'<span class="badge ok">する</span>':'<span class="badge no">しない</span>'}</div>

@@ -96,8 +96,9 @@ def start(kind: str, slug: str, work: Callable[[Job], None]) -> Job:
         except Exception as e:                                    # noqa: BLE001
             job.status = "error"
             job.log(f"✖ エラー: {e}")
-            for l in traceback.format_exc().splitlines()[-6:]:
-                job.log(l)
+            if not getattr(e, "quiet", False):    # 理由が分かっている失敗ではトレースを出さない
+                for l in traceback.format_exc().splitlines()[-6:]:
+                    job.log(l)
 
     threading.Thread(target=runner, daemon=True).start()
     return job

@@ -284,10 +284,77 @@ PUBLIC_URL=http://<サーバーのアドレス>:8000
 | **スタジオ** | 曲（mp3/wav）と背景イラストをアップロードしてライブラリに追加。進捗ログもここ |
 | **ライブラリ** | 曲ごとに「画像を差替 / 見た目を調整 / 動画を作成 / YouTubeへ投稿」 |
 | **動画エディタ** | 上の `editor.html` をそのまま表示。ライブラリの曲を選んで `brand.json` を直接保存できる |
+| **イラスト** | Gemini で曲ごとのジャケット（正方形）と動画の背景（16:9）を作り、使うものを選ぶ |
 | **サムネ** | 曲ごとにサムネイルの文字・位置・見た目を編集 |
 | **配信** | Spotify・YouTube Music に出すための曲情報、申請前の点検、一式の書き出し、各サービスでの状況 |
 | **プロンプト** | YouTube説明文のテンプレート、Suno用プロンプトのプリセットとタグ集計 |
 | **アカウント** | YouTube連携の状態、Suno / 自分のチャンネル / YouTube Studio / YouTube Music / Spotify for Artists / DistroKid / GitHub へのリンク、保管容量 |
+
+## イラストを作る（Gemini）
+
+「イラスト」画面で、曲ごとの絵を Gemini API に作らせます。
+
+1. **ジャケットを作る** … 正方形・4K（4096×4096）。配信の 3000×3000 を拡大なしで満たす
+2. 気に入った候補で **これから背景を作る** … その絵を参照させて 16:9・2K に広げる
+3. **配信用ジャケットに使う** / **動画の背景に使う** … 選んだものだけが実際に使われる。
+   背景を変えるとサムネイルも自動で作り直す
+
+同じ絵から作るので、Spotify と YouTube で見た目が揃います。プロンプトは
+「チャンネル共通の画風」＋「曲ごとの場面」＋自動で足す指示（文字を描かない、
+中央と四隅を空ける）でできています。どのモデル・どのプロンプトで作ったかは
+`media/<曲>/art/index.json` に残ります（AI 使用の申告や、権利を聞かれたときのため）。
+
+### 準備（Google AI Pro のクレジットを使う）
+**Google AI Pro の月額料金そのものには API の利用は含まれていません**（Gemini アプリや
+AI Studio の画面で使う分だけ）。ただし特典として **毎月 $10 の Google Cloud クレジット**が
+付き、これを Gemini API の支払いに回せます。そのための手順です。
+
+1. **Google Developer Program に参加する**
+   AI Pro に加入している Google アカウントで https://developers.google.com/program を開き、
+   「参加」してプロフィールを作ります。
+2. **クレジットを有効にする**
+   特典のページ（https://developers.google.com/program/my-benefits）で Google Cloud の
+   クレジットを有効にし、**請求先アカウント**（Cloud Billing）を選んで適用します。
+   請求先アカウントが無ければここで作ります（カードの登録が必要です）。
+3. **API キーを作る**
+   https://aistudio.google.com/apikey で「API キーを作成」。このとき、**2 の請求先アカウントに
+   つながった Google Cloud プロジェクト**を選びます。請求先の無いプロジェクトのキーだと、
+   画像のモデルが使えないか、クレジットが使われません。
+4. **予算のアラートを付ける（強く推奨）**
+   Google Cloud コンソールの「お支払い」→「予算とアラート」で月 $10 の予算を作り、
+   50% / 90% / 100% で通知が来るようにします。**アラートは知らせるだけで、自動では止まりません。**
+   クレジットを使い切った分は登録したカードに請求されます。
+5. **`.env` にキーを書く**
+   ```
+   GEMINI_API_KEY=ここに作ったキー
+   ```
+   `./run.sh` で起動し直すと、必要なパッケージ（`google-genai`）も自動で入ります。
+   `.env` は git に入らないので、キーが GitHub に上がることはありません。
+
+### 料金の目安と止め方
+| 作るもの | 大きさ | 1枚の目安 |
+|---|---|---|
+| ジャケット | 4K | 約 $0.15 |
+| 動画の背景 | 2K | 約 $0.10 |
+
+1曲（ジャケット＋背景）で約 $0.25、クレジットの $10 で**月に約40曲分**です（作り直した分も数えます）。
+アプリも今月の使用額を数えていて、`.env` の `GEMINI_MONTHLY_BUDGET_USD`（既定 10）を超えそうなら
+生成を止めます。ここは目安なので、正確な請求額は Google Cloud コンソールで見てください。
+
+### 知っておくこと
+- **モデルの入れ替わりが速いです。** 以前の Nano Banana（`gemini-2.5-flash-image`）は
+  2026年10月2日に提供終了です。ここでは `gemini-3.1-flash-image-preview` を使っています。
+  「モデルが見つかりません」と出たら、`.env` の `GEMINI_IMAGE_MODEL` を今の名前に変えてください。
+- Gemini の画像には、目に見えない AI 生成の印（SynthID）が入ります。配信では AI 使用を申告するので問題ありません。
+- 商用利用はできます（Google は生成物の所有権を主張しません）。ただし AI だけで作った絵は、
+  多くの国で著作権が認められにくく、他人に使われても止めにくいことは知っておいてください。
+- 「〇〇（実在の作家）風」とは書かないでください。似ているだけでも配信で苦情や却下の元になります。
+
+参考:
+[Google AI Pro と API](https://ai.google.dev/gemini-api/docs/google-ai-plans) /
+[AI Pro のクレジット](https://blog.google/innovation-and-ai/technology/developers-tools/gdp-premium-ai-pro-ultra/) /
+[Gemini の画像生成](https://ai.google.dev/gemini-api/docs/image-generation) /
+[料金](https://ai.google.dev/gemini-api/docs/pricing)
 
 ## 収益化と配信（Spotify / YouTube Music）
 
@@ -509,6 +576,7 @@ server/store.py    ディスク上の保管場所（MEDIA_ROOT配下）
 server/jobs.py     動画書き出し・投稿をバックグラウンドで走らせる
 server/youtube.py  OAuth連携と動画投稿・サムネイル設定・再生数
 server/release.py  配信（Spotify / YouTube Music）の準備・点検・書き出し・記録
+server/imagegen.py Gemini API でイラストを作る（候補の管理・使用額の上限）
 server/import_token.py  既存のOAuthファイルを取り込むコマンド
 run.sh             起動スクリプト（初回の用意もこれ1つ）
 deploy/            systemd のユニットファイル
@@ -522,5 +590,6 @@ studio.py          アプリをコマンドから操作する（サブエージ�
 
 トラック1件は `MEDIA_ROOT/<slug>/` にまとまっています
 （`track.json` / `music.mp3` / `cover.png` / `video.mp4` / `thumbnail.png` / その曲用の `brand.json`、
-配信まわりの `release.json` / `master.wav` / `release_cover.png` / `release.zip`）。
+配信まわりの `release.json` / `master.wav` / `release_cover.png` / `release.zip`、
+Gemini で作ったイラストの候補 `art/`）。
 データベースは使っていないので、フォルダごとコピーすれば引っ越せます。
