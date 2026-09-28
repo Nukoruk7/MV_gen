@@ -307,7 +307,12 @@ PUBLIC_URL=http://<サーバーのアドレス>:8000
 ### 準備（Google AI Pro のクレジットを使う）
 **Google AI Pro の月額料金そのものには API の利用は含まれていません**（Gemini アプリや
 AI Studio の画面で使う分だけ）。ただし特典として **毎月 $10 の Google Cloud クレジット**が
-付き、これを Gemini API の支払いに回せます。そのための手順です。
+付き、これを Gemini API の支払いに回せます。
+
+**注意: 2026年3月から、AI Studio で新しく請求を設定すると「前払い（Prepay）」になります。**
+前払いでは、**前払いの残高が 0 のままだと AI Pro のクレジットも使われません。**
+最低額（$5〜10）を一度入金すると、以後は**クレジットが先に使われ**、入金した分はその後に使われます
+（入金分は払い戻しできず、1年で失効します）。そのための手順です。
 
 1. **Google Developer Program に参加する**
    AI Pro に加入している Google アカウントで https://developers.google.com/program を開き、
@@ -317,19 +322,27 @@ AI Studio の画面で使う分だけ）。ただし特典として **毎月 $10
    クレジットを有効にし、**請求先アカウント**（Cloud Billing）を選んで適用します。
    請求先アカウントが無ければここで作ります（カードの登録が必要です）。
 3. **API キーを作る**
-   https://aistudio.google.com/apikey で「API キーを作成」。このとき、**2 の請求先アカウントに
-   つながった Google Cloud プロジェクト**を選びます。請求先の無いプロジェクトのキーだと、
-   画像のモデルが使えないか、クレジットが使われません。
-4. **予算のアラートを付ける（強く推奨）**
-   Google Cloud コンソールの「お支払い」→「予算とアラート」で月 $10 の予算を作り、
-   50% / 90% / 100% で通知が来るようにします。**アラートは知らせるだけで、自動では止まりません。**
-   クレジットを使い切った分は登録したカードに請求されます。
+   https://aistudio.google.com/apikey で「API キーを作成」。どのプロジェクトのキーかを覚えておきます。
+4. **そのプロジェクトに前払いで入金する**
+   AI Studio のプロジェクト一覧（https://ai.studio/projects）でキーのプロジェクトを開き、Billing から
+   **最低額を入金**します。このとき選ぶ請求先アカウントが、**2 でクレジットを適用したものと同じ**か
+   確かめてください（Google Cloud コンソールの「お支払い」→「クレジット」に Developer Program の
+   クレジットが出ていれば合っています）。
+   **自動チャージ（auto-reload）は切ったまま**にしておくと、残高より多く使われることはありません。
 5. **`.env` にキーを書く**
    ```
    GEMINI_API_KEY=ここに作ったキー
    ```
    `./run.sh` で起動し直すと、必要なパッケージ（`google-genai`）も自動で入ります。
    `.env` は git に入らないので、キーが GitHub に上がることはありません。
+
+### うまくいかないとき
+| 表示 | 原因と対処 |
+|---|---|
+| 前払い残高が 0 です（`prepayment credits are depleted`） | 上の手順 4。前払い方式では残高 0 だとクレジットも使われません。入金後、反映に数分かかることがあります。**入金済みで残高も表示されているのに続く**場合は Google 側の請求の同期の不具合として報告が多く、AI Studio のフォーラムで同期を依頼している例があります |
+| API キーが使えませんでした | キーの貼り間違い（前後の空白・引用符）か、別のプロジェクトのキー |
+| モデルが見つかりません | モデルの提供終了。`GEMINI_IMAGE_MODEL` を今の名前に変える |
+| GEMINI_API_KEY が設定されていません | `.env` がリポジトリの一番上（`run.sh` と同じ場所）にあるか、書いたあとアプリを起動し直したか |
 
 ### 料金の目安と止め方
 | 作るもの | 大きさ | 1枚の目安 |
@@ -351,6 +364,8 @@ AI Studio の画面で使う分だけ）。ただし特典として **毎月 $10
 - 「〇〇（実在の作家）風」とは書かないでください。似ているだけでも配信で苦情や却下の元になります。
 
 参考:
+[前払いと後払い](https://ai.google.dev/gemini-api/docs/billing) /
+[AI Pro のクレジットと前払い（フォーラム）](https://discuss.ai.google.dev/t/10-monthly-developer-program-credits-visible-in-gcp-billing-but-ai-studio-forces-prepay-top-up-no-available-credits/143815) /
 [Google AI Pro と API](https://ai.google.dev/gemini-api/docs/google-ai-plans) /
 [AI Pro のクレジット](https://blog.google/innovation-and-ai/technology/developers-tools/gdp-premium-ai-pro-ultra/) /
 [Gemini の画像生成](https://ai.google.dev/gemini-api/docs/image-generation) /

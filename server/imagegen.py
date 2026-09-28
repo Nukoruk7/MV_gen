@@ -282,6 +282,13 @@ def _pick_image(resp) -> tuple[bytes | None, str]:
 def _explain(e: Exception) -> str:
     code = getattr(e, "code", None) or getattr(e, "status_code", None)
     msg = str(getattr(e, "message", "") or e)
+    # 2026年3月から AI Studio の請求は「前払い」が基本。残高が0だと、Google AI Pro に
+    # 付く月 $10 のクレジットも使われずに止まる（402 か 429 で返ってくる）。
+    if "prepay" in msg.lower() or code == 402:
+        return ("Gemini API の前払い残高が 0 です。AI Studio（https://ai.studio/projects）でこのキーの"
+                "プロジェクトを開き、Billing から前払いで入金してください（最低 $5〜10）。前払い方式では残高が 0 だと、"
+                "Google AI Pro のクレジット（月 $10）も使われません。入金するとクレジットが先に使われ、"
+                "入金した分はその後に使われます。API キーの設定は合っています")
     if code in (401, 403) or "API key" in msg or "PERMISSION_DENIED" in msg:
         return ("API キーが使えませんでした。キーが正しいか、そのプロジェクトで請求先（Cloud Billing）が"
                 f"有効になっているかを確かめてください（{code}）")
