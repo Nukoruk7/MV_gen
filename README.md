@@ -1,17 +1,19 @@
 # Video Maker
 
 音源とサムネ画像から YouTube 用動画を生成。
-生成処理の出典: [Nukoruk7/Music](https://github.com/Nukoruk7/Music)
+
 
 ## デモ
 
 ![デモ](demo/demo.gif)
 
-| 素材 | 内容 |
-|---|---|
-| 音源 | [`demo/Sugar Static Bloom (mp3cut.net).mp3`](<demo/Sugar Static Bloom (mp3cut.net).mp3>)。34秒 |
-| サムネ | [`demo/image.png`](demo/image.png)。1672×941 |
-| 完成動画 | [`demo/demo.mp4`](demo/demo.mp4)。1080p、60fps、ルートの `brand.json` で生成。音声あり |
+
+| 素材   | 内容                                                                                         |
+| ---- | ------------------------------------------------------------------------------------------ |
+| 音源   | [`demo/Sugar Static Bloom (mp3cut.net).mp3`](demo/Sugar Static Bloom (mp3cut.net).mp3)。34秒 |
+| サムネ  | [`demo/image.png`](demo/image.png)。1672×941                                                |
+| 完成動画 | [`demo/demo.mp4`](demo/demo.mp4)。1080p、60fps、ルートの `brand.json` で生成。音声あり                    |
+
 
 再現コマンド:
 
@@ -25,7 +27,7 @@
 powershell -ExecutionPolicy Bypass -File run.ps1
 ```
 
-http://127.0.0.1:8765
+[http://127.0.0.1:8765](http://127.0.0.1:8765)
 
 ## コマンド
 
@@ -35,18 +37,15 @@ http://127.0.0.1:8765
 
 ## 構成
 
-| ファイル | 内容 |
-|---|---|
-| `make_video.py`、`spectrum.py` | 動画生成 |
-| `brand.json` | 全動画共通の見た目、チャンネル名 |
-| `app.py`、`static/` | デモサイト |
-| `demo/` | README 用のデモ素材と完成動画 |
-| `data/` | アップロード素材と生成動画。自動削除なし |
 
-## 参照元からの変更
+| ファイル                          | 内容                   |
+| ----------------------------- | -------------------- |
+| `make_video.py`、`spectrum.py` | 動画生成                 |
+| `brand.json`                  | 全動画共通の見た目、チャンネル名     |
+| `app.py`、`static/`            | デモサイト                |
+| `demo/`                       | README 用のデモ素材と完成動画   |
+| `data/`                       | アップロード素材と生成動画。自動削除なし |
 
-- Windows の文字コード、パイプのエラー対策
-- 画像の配置 `bg_fit`: `center`、`top`、`contain`
 
 ## 前提
 
