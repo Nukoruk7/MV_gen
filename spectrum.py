@@ -87,20 +87,61 @@ def bar_values(samples: np.ndarray, sample_rate: int, fps: int, *, bars: int,
         b1 = min(n_bins - 1, max(b0, int(np.ceil(edges[i + 1] / nyq * n_bins))))
         spans.append((b0, b1 + 1))
 
-    padded = np.zeros(n_frames * hop + fft_size, dtype=np.float32)
-    padded[:len(samples)] = samples
+    padded = np.zeros((n_frames - 1) * hop + fft_size, dtype=np.float32)
+    n_copy = min(len(samples), len(padded))
+    padded[:n_copy] = samples[:n_copy]
 
-    out = np.zeros((n_frames, bars), dtype=np.float32)
+    out = np.empty((n_frames, bars), dtype=np.float32)
     smoothed = np.zeros(n_bins, dtype=np.float32)
-    boost = (tilt_db(centers, tilt_db_oct) + gain_db) / 20.0   # dBを一度だけ指数に直す
+    boost_mul = (10.0 ** ((tilt_db(centers, tilt_db_oct) + gain_db) / 20.0)).astype(np.float32)
+    alpha = np.float32(smoothing)
+    beta = np.float32(1.0 - smoothing)
+    inv_fft = np.float32(1.0 / fft_size)
 
-    for f in range(n_frames):
-        seg = padded[f * hop: f * hop + fft_size] * win
-        mag = np.abs(np.fft.rfft(seg)).astype(np.float32) / fft_size
-        smoothed = smoothing * smoothed + (1.0 - smoothing) * mag
-        peak = np.array([smoothed[a:b].max() for a, b in spans], dtype=np.float32)
-        out[f] = np.minimum(1.0, _scale(peak * (10.0 ** boost), ascale))
-    return out
+    # 512フレームずつまとめて FFT し、Python ループのオーバーヘッドを削減する
+    chunk = 512
+    for s0 in range(0, n_frames, chunk):
+        s1 = min(n_frames, s0 + chunk)
+        sub = padded[s0 * hop: (s1 - 1) * hop + fft_size]
+        frames = np.lib.stride_tricks.as_strided(
+            sub,
+            shape=(s1 - s0, fft_size),
+            strides=(hop * sub.strides[0], sub.strides[0]),
+        )
+        mags = np.abs(np.fft.rfft(frames * win, axis=1)).astype(np.float32) * inv_fft
+        sm_chunk = np.empty_like(mags)
+        for i in range(s1 - s0):
+            smoothed = alpha * smoothed + beta * mags[i]
+            sm_chunk[i] = smoothed
+        for bi, (a, b_end) in enumerate(spans):
+            if b_end - a == 1:
+                out[s0:s1, bi] = sm_chunk[:, a]
+            else:
+                out[s0:s1, bi] = sm_chunk[:, a:b_end].max(axis=1)
+
+    out *= boost_mul
+    return np.minimum(np.float32(1.0), _scale(out, ascale))
+
+
+def bar_height_frames(values: np.ndarray):
+    """GPU (OpenCL) パイプライン向け：各バーの高さ(0〜1)を16bit精度で超小型RGBA画像に詰めて返す。
+
+    1フレームあたり (偶数幅 x 2px x 4byte) の約800バイト程度で済むため、
+    パイプ転送とGPUアップロードの負荷がほぼゼロになる。
+    """
+    n_bars = values.shape[1]
+    bw = (n_bars + 1) // 2 * 2
+    buf = np.zeros((2, bw, 4), dtype=np.uint8)
+    buf[:, :, 3] = 255
+    for v in values:
+        v16 = np.clip(np.round(v * 65535.0), 0, 65535).astype(np.uint16)
+        hi = (v16 >> 8).astype(np.uint8)
+        lo = (v16 & 0xFF).astype(np.uint8)
+        buf[0, :n_bars, 0] = hi
+        buf[0, :n_bars, 1] = lo
+        buf[1, :n_bars, 0] = hi
+        buf[1, :n_bars, 1] = lo
+        yield buf.tobytes()
 
 
 def strip_frames(values: np.ndarray, height: int):

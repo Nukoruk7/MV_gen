@@ -4,9 +4,9 @@
   "fps": 60,
   "crf": 18,
   "preset": "medium",
-  "audio_bitrate": "320k",
-  "channel_name": "♪ Sound",
-  "subscribe_text": "Please subscribe my channel!",
+  "audio_bitrate": "300k",
+  "channel_name": "Name",
+  "subscribe_text": "What you want to convey",
   "spectrum_shape": "circle",
   "spectrum_colors": [
     "#ffffff",

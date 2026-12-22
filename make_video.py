@@ -15,28 +15,27 @@ brand.json に集約しているので、曲ごとに変えるのは --audio / -
   "bar"    … 画面中央に横一列（上下対称）
 
 処理の流れ:
-  1) Pillow で「文字レイヤー」と「バー形状マスク」を、必要なら
-     「極座標変換マップ」を numpy でPNG/PGMとして先に描いておく
+  1) Pillow で「文字レイヤー」と「整形済み背景」を先に PNG として描いておく
      - ffmpeg の drawtext を使わないので日本語・改行・縁取りの扱いが楽
-     - バーのすき間はマスクを乗算するだけで表現できる
-  2) ffmpeg の filter_complex で
-       背景(cover配置+暗幕) → スペクトラム(半透明overlay) → 文字 → フェード
-     を1パスで合成し、H.264 + AAC で書き出す
-
-※ blend フィルタの直後には必ず format=rgb24 を置くこと。
-  省略するとフォーマット交渉で YUV になり、screen/multiply が色差平面にも
-  適用されて画面全体の色が壊れる。
+  2) 利用可能な環境では OpenCL (GPU) で「バー描画・発光・極座標変換・背景ドリフト・
+     テキスト合成・フェード」を 1 パイプラインで完結させ、対応GPUがあれば NVENC
+     (h264_nvenc) でハードウェアエンコードする
+  3) OpenCL / NVENC が使えない環境では、最適化済み CPU フィルタグラフ（メモリ内ループ・
+     円の外接矩形 remap・ダウンサンプル発光・YUV420p合成）および libx264 へ自動フォールバックする
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import math
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -53,10 +52,40 @@ FONT_CANDIDATES = [
     "C:/Windows/Fonts/meiryob.ttc",                           # Windows
 ]
 
+# x264 preset 名から NVENC preset 名への対応表
+NVENC_PRESETS = {
+    "ultrafast": "p1",
+    "superfast": "p1",
+    "veryfast": "p2",
+    "faster": "p3",
+    "fast": "p3",
+    "medium": "p4",
+    "slow": "p5",
+    "slower": "p6",
+    "veryslow": "p7",
+}
+
 
 def hex_rgb(s: str) -> tuple[int, int, int]:
     s = s.lstrip("#")
     return tuple(int(s[i:i + 2], 16) for i in (0, 2, 4))  # type: ignore[return-value]
+
+
+def _escape_filter_path(path: Path) -> str:
+    """ffmpeg filtergraph のオプション値用にファイルパスをエスケープする（引用符込み）。"""
+    s = path.resolve().as_posix()
+    s = s.replace("\\", "/").replace(":", "\\:").replace("'", "'\\\\''")
+    return f"'{s}'"
+
+
+def _make_cl_path(out: Path, keep_layers: bool) -> Path:
+    """Windows の fopen / filtergraph で安全に開ける OpenCL カーネル用パスを返す。"""
+    if keep_layers:
+        return out.with_suffix(".cl")
+    tmp_dir = Path(tempfile.gettempdir())
+    if not str(tmp_dir).isascii():
+        tmp_dir = Path(__file__).resolve().parent
+    return tmp_dir / f"vm_ocl_{uuid.uuid4().hex[:12]}.cl"
 
 
 # ============================================================ 設定
@@ -70,6 +99,8 @@ class Brand:
     crf: int = 18
     preset: str = "medium"
     audio_bitrate: str = "320k"
+    hwaccel: str = "auto"              # "auto" / "opencl" / "cpu"
+    encoder: str = "auto"              # "auto" / "nvenc" / "x264"
     # 固定テキスト
     channel_name: str = "♪ My Channel"
     subscribe_text: str = "チャンネル登録・高評価よろしくお願いします！"
@@ -112,6 +143,7 @@ class Brand:
     thumb_rule: bool = True            # 曲名とクレジットのあいだの区切り線
     font_path: str | None = None
     motion: str = "drift"              # "drift"=背景をゆっくり動かす / "none"
+    bg_fit: str = "center"             # "center"=中央切り抜き / "top"=上寄せ / "contain"=全体表示
     fade_in: float = 1.0
     fade_out: float = 2.0
 
@@ -134,6 +166,11 @@ class Brand:
         return self.spectrum_shape == "circle"
 
     @property
+    def is_white_mono(self) -> bool:
+        c0, c1 = hex_rgb(self.spectrum_colors[0]), hex_rgb(self.spectrum_colors[-1])
+        return c0 == (255, 255, 255) and c1 == (255, 255, 255)
+
+    @property
     def r_inner(self) -> float:
         return self.circle_inner_ratio * self.height
 
@@ -142,8 +179,18 @@ class Brand:
         return self.circle_bar_ratio * self.height
 
     @property
+    def circle_box(self) -> tuple[int, int, int, int]:
+        """円形スペクトラムの外接矩形 (ox, oy, box_w, box_h)。偶数アライメント済み。"""
+        r_out = int(math.ceil(self.r_inner + self.bar_len)) + 2
+        box_w = min(self.width, (r_out * 2 + 1) // 2 * 2)
+        box_h = min(self.height, (r_out * 2 + 1) // 2 * 2)
+        ox = ((self.width - box_w) // 2) // 2 * 2
+        oy = ((self.height - box_h) // 2) // 2 * 2
+        return ox, oy, box_w, box_h
+
+    @property
     def strip_size(self) -> tuple[int, int]:
-        """showfreqs を描く帯の大きさ。円形のときは“円周を伸ばした帯”になる。"""
+        """スペクトラム帯の基準サイズ。円形のときは“円周を伸ばした帯”になる。"""
         if self.is_circle:
             circumference = math.pi * (self.r_inner + self.bar_len) * (1 if self.circle_mirror else 2)
             return int(circumference) // 2 * 2, int(self.bar_len) // 2 * 2
@@ -151,7 +198,7 @@ class Brand:
                 int(self.height * self.bar_height_ratio) // 2 * 2)
 
 
-# ============================================================ ffmpeg
+# ============================================================ ffmpeg / ハードウェア検出
 def ffmpeg_exe() -> str:
     """PATH上のffmpegを優先し、無ければ pip の imageio-ffmpeg 同梱バイナリを使う。"""
     exe = shutil.which("ffmpeg")
@@ -164,9 +211,41 @@ def ffmpeg_exe() -> str:
         raise SystemExit("ffmpeg がありません。`pip install imageio-ffmpeg` か ffmpeg を入れてください。")
 
 
+@functools.lru_cache(maxsize=4)
+def detect_opencl_device(ffmpeg: str) -> str | None:
+    """ffmpeg で OpenCL (program_opencl) が利用可能か調べ、デバイス指定文字列を返す。"""
+    flt = subprocess.run([ffmpeg, "-hide_banner", "-filters"], capture_output=True,
+                         encoding="utf-8", errors="replace")
+    if "program_opencl" not in flt.stdout:
+        return None
+    for spec in ("ocl:0", "ocl"):
+        p = subprocess.run(
+            [ffmpeg, "-hide_banner", "-v", "error",
+             "-init_hw_device", f"opencl={spec}", "-filter_hw_device", "ocl",
+             "-f", "lavfi", "-i", "color=c=black:s=64x64:d=0.05:r=30",
+             "-frames:v", "1", "-vf", "format=rgba,hwupload,hwdownload,format=rgba",
+             "-f", "null", "-"],
+            capture_output=True)
+        if p.returncode == 0:
+            return spec
+    return None
+
+
+@functools.lru_cache(maxsize=4)
+def detect_nvenc(ffmpeg: str) -> bool:
+    """ffmpeg で h264_nvenc が実機GPU上で動作するか確認する。"""
+    p = subprocess.run(
+        [ffmpeg, "-hide_banner", "-v", "error",
+         "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.05:r=30",
+         "-frames:v", "1", "-c:v", "h264_nvenc", "-f", "null", "-"],
+        capture_output=True)
+    return p.returncode == 0
+
+
 def audio_duration(ffmpeg: str, audio: Path) -> float:
     """ffprobe が無い環境でも動くよう、ffmpeg の標準エラー出力から尺を読む。"""
-    proc = subprocess.run([ffmpeg, "-hide_banner", "-i", str(audio)], capture_output=True, text=True)
+    proc = subprocess.run([ffmpeg, "-hide_banner", "-i", str(audio)], capture_output=True,
+                          encoding="utf-8", errors="replace")   # Windows の cp932 対策
     m = re.search(r"Duration:\s*(\d+):(\d\d):(\d\d\.\d+)", proc.stderr)
     if not m:
         raise SystemExit(f"音声の長さを取得できません: {audio}")
@@ -174,7 +253,7 @@ def audio_duration(ffmpeg: str, audio: Path) -> float:
     return int(h) * 3600 + int(mi) * 60 + float(s)
 
 
-# ============================================================ 1) 文字レイヤー
+# ============================================================ 1) 文字・背景レイヤー
 def draw_text_layer(b: Brand, title: str, subtitle: str, dest: Path) -> Path:
     W, H = b.width, b.height
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -265,50 +344,330 @@ def prepare_background(b: Brand, src: Path, dest: Path) -> Path:
     tw, th = int(W * over), int(H * over)
     im = Image.open(src).convert("RGB")
     k = max(tw / im.width, th / im.height)                 # 画面を埋めるcover配置
+    full = im
     im = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.LANCZOS)
     left, top = (im.width - tw) // 2, (im.height - th) // 2
+    if b.bg_fit == "top":
+        top = 0
     im = im.crop((left, top, left + tw, top + th))
+    if b.bg_fit == "contain":          # ぼかした背景の中央に画像全体を配置
+        im = im.filter(ImageFilter.GaussianBlur(H / 36))
+        fw, fh = 2 * W - tw, 2 * H - th                    # drift で動いても欠けない範囲
+        k = min(fw / full.width, fh / full.height)
+        fg = full.resize((max(1, round(full.width * k)), max(1, round(full.height * k))), Image.LANCZOS)
+        im.paste(fg, ((tw - fg.width) // 2, (th - fg.height) // 2))
     if b.scrim_opacity > 0:                                # 黒幕
         im = Image.blend(im, Image.new("RGB", im.size, (0, 0, 0)), b.scrim_opacity)
     im.save(dest, compress_level=1)
     return dest
 
 
-# ============================================================ 2) バー形状マスク
-def draw_bar_mask(b: Brand, dest: Path) -> Path:
-    """バーのすき間と（2色指定なら）グラデーションを表すマスク。
-    白いバー(showfreqs)にこれを乗算するだけで“色付き＆すき間あり”のバーになる。"""
+# ============================================================ 2) GPU (OpenCL) パイプライン
+def _glow_downsample_factor(sigma: float) -> int:
+    if sigma >= 8.0:
+        return 4
+    if sigma >= 3.0:
+        return 2
+    return 1
+
+
+def write_opencl_kernel(b: Brand, duration: float, dest: Path) -> tuple[int, int]:
+    """全合成を GPU 上で完結させる OpenCL カーネルを書き出す。戻り値は (glow_w, glow_h)。"""
+    sw, sh = b.strip_size
+    has_glow = b.spectrum_glow > 0
+    ds = _glow_downsample_factor(b.spectrum_glow) if has_glow else 1
+    gw = max(64, (sw // ds) // 2 * 2)
+    gh = max(32, (sh // ds) // 2 * 2)
+    sig_x = max(0.5, b.spectrum_glow * (gw / max(sw, 1)))
+    sig_y = max(0.5, b.spectrum_glow * (gh / max(sh, 1)))
+    rad_x = max(1, int(math.ceil(sig_x * 3.0)))
+    rad_y = max(1, int(math.ceil(sig_y * 3.0)))
+
+    c0 = [x / 255.0 for x in hex_rgb(b.spectrum_colors[0])]
+    c1 = [x / 255.0 for x in hex_rgb(b.spectrum_colors[-1])]
+
+    bar_x0 = (b.width - sw) // 2
+    bar_y0 = (b.height - 2 * sh) // 2
+    fade_out_st = max(0.0, duration - b.fade_out)
+
+    src = f"""
+#define N_BARS {b.spectrum_bars}
+#define GAP_RATIO {b.spectrum_gap_ratio:.6f}f
+#define STRIP_W {sw}
+#define STRIP_H {sh}
+#define GLOW_W {gw}
+#define GLOW_H {gh}
+#define GLOW_SUB {min(4, max(2, ds))}
+#define SIG_X {sig_x:.6f}f
+#define SIG_Y {sig_y:.6f}f
+#define RAD_X {rad_x}
+#define RAD_Y {rad_y}
+#define HAS_GLOW {1 if has_glow else 0}
+#define IS_CIRCLE {1 if b.is_circle else 0}
+#define CIRCLE_MIRROR {1 if b.circle_mirror else 0}
+#define R_INNER {b.r_inner:.6f}f
+#define BAR_LEN {b.bar_len:.6f}f
+#define BAR_X0 {bar_x0}
+#define BAR_Y0 {bar_y0}
+#define OPACITY {b.spectrum_opacity:.6f}f
+#define DRIFT {1 if b.motion == "drift" else 0}
+#define FPS {float(b.fps):.6f}f
+#define FADE_IN {float(b.fade_in):.6f}f
+#define FADE_OUT {float(b.fade_out):.6f}f
+#define FADE_OUT_ST {fade_out_st:.6f}f
+#define C0 (float3)({c0[0]:.6f}f, {c0[1]:.6f}f, {c0[2]:.6f}f)
+#define C1 (float3)({c1[0]:.6f}f, {c1[1]:.6f}f, {c1[2]:.6f}f)
+
+inline float get_bar_h(__read_only image2d_t bars_img, int idx) {{
+    const sampler_t smp = CLK_NORMALIZED_COORDS_FALSE | CLK_ADDRESS_CLAMP_TO_EDGE | CLK_FILTER_NEAREST;
+    float4 p = read_imagef(bars_img, smp, (int2)(clamp(idx, 0, N_BARS - 1), 0));
+    return (p.x * 65280.0f + p.y * 255.0f) * (1.0f / 65535.0f);
+}}
+
+inline float3 eval_strip0(__read_only image2d_t bars_img, float u, float v) {{
+    float x = u * (float)N_BARS;
+    int bi = clamp((int)floor(x), 0, N_BARS - 1);
+    float f = x - (float)bi;
+    float half_gap = GAP_RATIO * 0.5f;
+    if (f < half_gap || f > 1.0f - half_gap) return (float3)(0.0f);
+    float h = get_bar_h(bars_img, bi);
+    if (v >= h) return (float3)(0.0f);
+    float t = (N_BARS > 1) ? ((float)bi / (float)(N_BARS - 1)) : 0.0f;
+    return mix(C0, C1, t);
+}}
+
+#if HAS_GLOW
+__kernel void glow_h(
+    __write_only image2d_t dst,
+    unsigned int index,
+    __read_only image2d_t bars_img)
+{{
+    int2 loc = (int2)(get_global_id(0), get_global_id(1));
+    if (loc.x >= GLOW_W || loc.y >= GLOW_H) return;
+
+    float v = 1.0f - ((float)loc.y + 0.5f) / (float)GLOW_H;
+    float inv2s2 = 0.5f / (SIG_X * SIG_X);
+    float3 acc = (float3)(0.0f);
+    float wsum = 0.0f;
+    float inv_sub = 1.0f / (float)GLOW_SUB;
+    for (int dx = -RAD_X; dx <= RAD_X; dx++) {{
+        int sx = loc.x + dx;
+        if (sx < 0 || sx >= GLOW_W) continue;
+        float w = exp(-(float)(dx * dx) * inv2s2);
+        float3 c = (float3)(0.0f);
+        for (int s = 0; s < GLOW_SUB; s++) {{
+            float u = ((float)sx + ((float)s + 0.5f) * inv_sub) / (float)GLOW_W;
+            c += eval_strip0(bars_img, u, v);
+        }}
+        acc += (c * inv_sub) * w;
+        wsum += w;
+    }}
+    write_imagef(dst, loc, (float4)(acc / max(wsum, 1e-6f), 1.0f));
+}}
+
+__kernel void glow_v(
+    __write_only image2d_t dst,
+    unsigned int index,
+    __read_only image2d_t src)
+{{
+    const sampler_t smp = CLK_NORMALIZED_COORDS_FALSE | CLK_ADDRESS_CLAMP_TO_EDGE | CLK_FILTER_NEAREST;
+    int2 loc = (int2)(get_global_id(0), get_global_id(1));
+    if (loc.x >= GLOW_W || loc.y >= GLOW_H) return;
+    float inv2s2 = 0.5f / (SIG_Y * SIG_Y);
+    float3 acc = (float3)(0.0f);
+    float wsum = 0.0f;
+    for (int dy = -RAD_Y; dy <= RAD_Y; dy++) {{
+        int sy = loc.y + dy;
+        if (sy < 0 || sy >= GLOW_H) continue;
+        float w = exp(-(float)(dy * dy) * inv2s2);
+        acc += read_imagef(src, smp, (int2)(loc.x, sy)).xyz * w;
+        wsum += w;
+    }}
+    write_imagef(dst, loc, (float4)(acc / max(wsum, 1e-6f), 1.0f));
+}}
+#endif
+
+__kernel void composite(
+    __write_only image2d_t dst,
+    unsigned int index,
+    __read_only image2d_t bars_img,
+#if HAS_GLOW
+    __read_only image2d_t glow_img,
+#endif
+    __read_only image2d_t bg,
+    __read_only image2d_t txt)
+{{
+    const sampler_t smp_near = CLK_NORMALIZED_COORDS_FALSE | CLK_ADDRESS_CLAMP_TO_EDGE | CLK_FILTER_NEAREST;
+#if HAS_GLOW
+    const sampler_t smp_lin  = CLK_NORMALIZED_COORDS_FALSE | CLK_ADDRESS_CLAMP_TO_EDGE | CLK_FILTER_LINEAR;
+#endif
+    int2 loc = (int2)(get_global_id(0), get_global_id(1));
+    int2 dim = get_image_dim(dst);
+    if (loc.x >= dim.x || loc.y >= dim.y) return;
+
+    float t = (float)index / FPS;
+#if DRIFT
+    int2 bg_dim = get_image_dim(bg);
+    float mx = (float)(bg_dim.x - dim.x) * 0.5f;
+    float my = (float)(bg_dim.y - dim.y) * 0.5f;
+    int ox = (int)rint(mx + sin(t / 9.0f) * mx);
+    int oy = (int)rint(my + cos(t / 13.0f) * my);
+    float3 col = read_imagef(bg, smp_near, (int2)(loc.x + ox, loc.y + oy)).xyz;
+#else
+    float3 col = read_imagef(bg, smp_near, loc).xyz;
+#endif
+
+    int inside = 0;
+    float u = 0.0f;
+    float v = 0.0f;
+#if IS_CIRCLE
+    float dx = (float)loc.x - (float)dim.x * 0.5f;
+    float dy = (float)loc.y - (float)dim.y * 0.5f;
+    float r = hypot(dx, dy);
+    v = (r - R_INNER) / BAR_LEN;
+    if (v >= 0.0f && v < 1.0f) {{
+        float ang = atan2(dx, -dy);
+        if (ang < 0.0f) ang += 6.28318530718f;
+#if CIRCLE_MIRROR
+        u = (ang <= 3.14159265359f ? ang : (6.28318530718f - ang)) * 0.31830988618f;
+#else
+        u = ang * 0.15915494309f;
+#endif
+        inside = 1;
+    }}
+#else
+    int bx = loc.x - BAR_X0;
+    int by = loc.y - BAR_Y0;
+    if (bx >= 0 && bx < STRIP_W && by >= 0 && by < STRIP_H * 2) {{
+        u = ((float)bx + 0.5f) / (float)STRIP_W;
+        if (by < STRIP_H) {{
+            v = ((float)(STRIP_H - 1 - by) + 0.5f) / (float)STRIP_H;
+        }} else {{
+            v = ((float)(by - STRIP_H) + 0.5f) / (float)STRIP_H;
+        }}
+        inside = 1;
+    }}
+#endif
+
+    if (inside) {{
+        float3 raw = eval_strip0(bars_img, u, v);
+#if HAS_GLOW
+        float gx = u * (float)(GLOW_W - 1) + 0.5f;
+        float gy = (1.0f - v) * (float)(GLOW_H - 1) + 0.5f;
+        float3 glw = read_imagef(glow_img, smp_lin, (float2)(gx, gy)).xyz;
+        float3 sp = raw + glw - raw * glw;
+#else
+        float3 sp = raw;
+#endif
+        float a = (sp.x + sp.y + sp.z) * (OPACITY / 3.0f);
+        col = col * (1.0f - a) + sp * a;
+    }}
+
+    float4 tx = read_imagef(txt, smp_near, loc);
+    col = col * (1.0f - tx.w) + tx.xyz * tx.w;
+
+    float fade = 1.0f;
+    if (FADE_IN > 0.0f && t < FADE_IN) fade = min(fade, max(0.0f, t / FADE_IN));
+    if (FADE_OUT > 0.0f && t > FADE_OUT_ST) fade = min(fade, max(0.0f, (FADE_OUT_ST + FADE_OUT - t) / FADE_OUT));
+    col *= fade;
+
+    write_imagef(dst, loc, (float4)(col, 1.0f));
+}}
+"""
+    dest.write_text(src, encoding="utf-8")
+    return gw, gh
+
+
+def build_opencl_filtergraph(b: Brand, duration: float, cl_file: Path,
+                             glow_size: tuple[int, int], *,
+                             with_audio: bool = True, direct_nvenc_rgba: bool = False) -> str:
+    """OpenCL GPU パイプライン用フィルタグラフ。
+    入力: 0=bg, 1=audio, 2=text, 3=bars(tiny rgba)
+    """
+    W, H = b.width, b.height
+    gw, gh = glow_size
+    cl_path = _escape_filter_path(cl_file)
+    fade_out_st = max(0.0, duration - b.fade_out)
+
+    g = [
+        "[0:v]format=rgba,hwupload[bg_cl]",
+        "[2:v]format=rgba,hwupload[tx_cl]",
+    ]
+    if b.spectrum_glow > 0:
+        g += [
+            "[3:v]hwupload,split=2[b1][b2]",
+            (f"[b1]program_opencl=source={cl_path}:kernel=glow_h:inputs=1:size={gw}x{gh},"
+             f"program_opencl=source={cl_path}:kernel=glow_v:inputs=1:size={gw}x{gh}[glow]"),
+            f"[b2][glow][bg_cl][tx_cl]program_opencl=source={cl_path}:kernel=composite:inputs=4:size={W}x{H}[v_cl]",
+        ]
+    else:
+        g += [
+            "[3:v]hwupload[b2]",
+            f"[b2][bg_cl][tx_cl]program_opencl=source={cl_path}:kernel=composite:inputs=3:size={W}x{H}[v_cl]",
+        ]
+
+    if not with_audio:
+        g.append("[v_cl]hwdownload,format=rgba,format=rgb24[vout]")
+    elif direct_nvenc_rgba:
+        # NVENC は RGBA を直接受け取って GPU 側で yuv420p に変換するため CPU 色空間変換が不要
+        g.append("[v_cl]hwdownload,format=rgba[vout]")
+    else:
+        g.append("[v_cl]hwdownload,format=rgba,format=yuv420p[vout]")
+
+    if with_audio:
+        atail = []
+        if b.fade_in > 0:
+            atail.append(f"afade=t=in:st=0:d={b.fade_in}")
+        if b.fade_out > 0:
+            atail.append(f"afade=t=out:st={fade_out_st:.3f}:d={b.fade_out}")
+        g.append("[1:a]" + (",".join(atail) if atail else "anull") + "[aout]")
+
+    return ";".join(g)
+
+
+# ============================================================ 3) CPU 最適化パイプライン（フォールバック）
+def draw_bar_mask(b: Brand, dest: Path, *, gray: bool = False) -> Path:
+    """バーのすき間と（2色指定なら）グラデーションを表すマスク。"""
     w, h = b.strip_size
     n = b.spectrum_bars
-    c0, c1 = hex_rgb(b.spectrum_colors[0]), hex_rgb(b.spectrum_colors[-1])
-    mask = Image.new("RGB", (w, h), (0, 0, 0))
-    d = ImageDraw.Draw(mask)
-    bar_w = w / n
-    gap = bar_w * b.spectrum_gap_ratio
-    for i in range(n):
-        t = i / max(n - 1, 1)
-        color = tuple(int(c0[k] + (c1[k] - c0[k]) * t) for k in range(3))
-        d.rectangle([i * bar_w + gap / 2, 0, (i + 1) * bar_w - gap / 2 - 1, h], fill=color)
+    if gray:
+        mask = Image.new("L", (w, h), 0)
+        d = ImageDraw.Draw(mask)
+        bar_w = w / n
+        gap = bar_w * b.spectrum_gap_ratio
+        for i in range(n):
+            d.rectangle([i * bar_w + gap / 2, 0, (i + 1) * bar_w - gap / 2 - 1, h], fill=255)
+    else:
+        c0, c1 = hex_rgb(b.spectrum_colors[0]), hex_rgb(b.spectrum_colors[-1])
+        mask = Image.new("RGB", (w, h), (0, 0, 0))
+        d = ImageDraw.Draw(mask)
+        bar_w = w / n
+        gap = bar_w * b.spectrum_gap_ratio
+        for i in range(n):
+            t = i / max(n - 1, 1)
+            color = tuple(int(c0[k] + (c1[k] - c0[k]) * t) for k in range(3))
+            d.rectangle([i * bar_w + gap / 2, 0, (i + 1) * bar_w - gap / 2 - 1, h], fill=color)
     mask.save(dest, compress_level=1)
     return dest
 
 
-# ============================================================ 3) 極座標変換マップ
-def write_polar_maps(b: Brand, xmap: Path, ymap: Path) -> None:
+def write_polar_maps(b: Brand, xmap: Path, ymap: Path, *, cropped: bool = True) -> None:
     """帯状のスペクトラムを円環に貼り替えるための remap 用マップを作る。
 
-    出力画素(x, y) ごとに「帯のどこを持ってくるか」を記録した2枚のグレースケール画像。
-      角度 → 帯の横位置（低音が真上、時計回り。mirror=Trueなら左右対称）
-      中心からの距離 → 帯の縦位置（円周が帯の下端＝バーの根元）
-    円環の外側は範囲外の座標を書いておき、remap の fill=black で黒く埋める。
+    cropped=True のときは円の外接矩形だけを生成し、remap と overlay の画素数を約半分に削減する。
     """
-    import numpy as np   # 円形のときだけ必要
+    import numpy as np
 
     W, H = b.width, b.height
     sw, sh = b.strip_size
     r0, L = b.r_inner, b.bar_len
 
-    y, x = np.mgrid[0:H, 0:W]
+    if cropped:
+        ox, oy, bw, bh = b.circle_box
+        y, x = np.mgrid[oy:oy + bh, ox:ox + bw]
+    else:
+        y, x = np.mgrid[0:H, 0:W]
+
     dx, dy = x - W / 2, y - H / 2
     r = np.hypot(dx, dy)
     ang = np.mod(np.arctan2(dx, -dy), 2 * np.pi)          # 0=真上、時計回り
@@ -327,69 +686,150 @@ def write_polar_maps(b: Brand, xmap: Path, ymap: Path) -> None:
             f.write(arr.astype(">u2").tobytes())
 
 
-# ============================================================ 4) フィルタグラフ
-def build_filtergraph(b: Brand, duration: float, with_audio: bool = True) -> str:
-    """with_audio=False のときは音声出力を作らない（--preview で1枚だけ書き出すとき用）。"""
+def _write_uv128_pgm(width: int, height: int, dest: Path) -> Path:
+    """mergeplanes 用の定数 U/V (=128) グレースケール画像を書き出す。"""
+    import numpy as np
+    arr = np.full((height, width), 128, dtype=np.uint8)
+    with open(dest, "wb") as f:
+        f.write(f"P5\n{width} {height}\n255\n".encode())
+        f.write(arr.tobytes())
+    return dest
+
+
+def build_filtergraph(b: Brand, duration: float, with_audio: bool = True,
+                      *, use_mono_fast: bool = False) -> str:
+    """最適化済み CPU フィルタグラフを構築する。
+
+    - 静止画入力は `-loop 1` ではなくメモリ内 `loop=-1:size=1:start=0` でキャッシュ
+    - 円形 remap は外接矩形サイズのみ、横一列 bar も pad せずそのまま中央へ overlay
+    - 発光 (gblur) はダウンサンプル経由で計算量を 1/16〜1/64 に削減
+    - MP4 出力時は YUV420p ネイティブ合成で毎フレームの RGB→YUV 変換を排除
+    """
     W, H, fps = b.width, b.height, b.fps
     sw, sh = b.strip_size
     fade_out_st = max(0.0, duration - b.fade_out)
+    loop_mem = f"loop=-1:size=1:start=0,setpts=N/{fps}/TB"
+    yuv_mode = with_audio  # preview (PNG) は RGB 合成、動画出力は YUV420p ネイティブ合成
 
-    # 背景は prepare_background() で画面サイズ・黒幕まで済ませてある。
-    # ここでは動かすぶんの切り出しだけ。
     if b.motion == "drift":
-        bg = (f"crop={W}:{H}:x='(in_w-out_w)/2+sin(t/9)*(in_w-out_w)/2'"
-              f":y='(in_h-out_h)/2+cos(t/13)*(in_h-out_h)/2'")
+        bg_op = (f"crop={W}:{H}:x='(in_w-out_w)/2+sin(t/9)*(in_w-out_w)/2'"
+                 f":y='(in_h-out_h)/2+cos(t/13)*(in_h-out_h)/2'")
     else:
-        bg = "null"
+        bg_op = "null"
 
-    g = [
-        # --- 背景レイヤー ---
-        f"[0:v]{bg},setsar=1,format=rgb24[bg]",
+    bg_fmt = "yuv420p" if yuv_mode else "rgb24"
+    g = [f"[0:v]format={bg_fmt},{loop_mem},{bg_op},setsar=1[bg]"]
 
-        # --- バーの帯（spectrum.py が作ったものを入力4から受け取る）を
-        #     横に引き伸ばし、マスクを乗算して色とすき間を与える ---
-        f"[4:v]scale={sw}:{sh}:flags=neighbor,format=rgb24[bars]",
-        "[3:v]format=rgb24[mask]",
-        "[bars][mask]blend=all_mode=multiply:shortest=1,format=rgb24[strip0]",
-    ]
-
-    # 発光は帯のうちに掛ける（全画面に掛けるより画素数が6分の1以下で済む）
-    if b.spectrum_glow > 0:
+    # --- バーの帯（モノクロ白高速パス vs カラーパス）---
+    if use_mono_fast and yuv_mode:
         g += [
-            "[strip0]split=2[st_raw][st_blur]",
-            f"[st_blur]gblur=sigma={b.spectrum_glow}[st_glow]",
-            "[st_raw][st_glow]blend=all_mode=screen,format=rgb24[strip]",
+            f"[4:v]scale={sw}:{sh}:flags=neighbor[bars]",
+            f"[3:v]format=gray,{loop_mem}[mask]",
+            "[bars][mask]blend=all_mode=multiply:shortest=1[strip0]",
+        ]
+        if b.spectrum_glow > 0:
+            ds = _glow_downsample_factor(b.spectrum_glow)
+            if ds > 1:
+                dw, dh = max(32, (sw // ds) // 2 * 2), max(16, (sh // ds) // 2 * 2)
+                g += [
+                    "[strip0]split=2[st_raw][st_b0]",
+                    f"[st_b0]scale={dw}:{dh}:flags=area,gblur=sigma={b.spectrum_glow / ds:.3f},scale={sw}:{sh}:flags=bilinear[st_glow]",
+                    "[st_raw][st_glow]blend=all_mode=screen[strip]",
+                ]
+            else:
+                g += [
+                    "[strip0]split=2[st_raw][st_blur]",
+                    f"[st_blur]gblur=sigma={b.spectrum_glow}[st_glow]",
+                    "[st_raw][st_glow]blend=all_mode=screen[strip]",
+                ]
+        else:
+            g += ["[strip0]null[strip]"]
+
+        if b.is_circle:
+            ox, oy, _, _ = b.circle_box
+            uv_idx = 7
+            g += [
+                f"[5:v]format=gray16le,{loop_mem}[xmap]",
+                f"[6:v]format=gray16le,{loop_mem}[ymap]",
+                "[strip][xmap][ymap]remap=fill=black[shaped]",
+            ]
+        else:
+            ox = ((W - sw) // 2) // 2 * 2
+            oy = ((H - 2 * sh) // 2) // 2 * 2
+            uv_idx = 5
+            g += [
+                "[strip]split=2[sp_top][sp_bottom_src]",
+                "[sp_bottom_src]vflip[sp_bottom]",
+                "[sp_top][sp_bottom]vstack=inputs=2[shaped]",
+            ]
+
+        g += [
+            "[shaped]split=2[sy0][sa0]",
+            "[sy0]lut=y='16+val*219/255'[sy]",
+            f"[sa0]lut=y='val*{b.spectrum_opacity:.4f}'[sa]",
+            f"[{uv_idx}:v]format=gray,{loop_mem},split=2[su][sv]",
+            "[sy][su][sv][sa]mergeplanes=0x00102030:yuva420p[spec_a]",
+            f"[bg][spec_a]overlay={ox}:{oy}:shortest=1[v_spec]",
+            "[2:v]format=yuva420p[txt]",
+            "[v_spec][txt]overlay=0:0:eof_action=repeat[v_txt]",
         ]
     else:
-        g += ["[strip0]null[strip]"]
-
-    if b.is_circle:
-        # --- 帯を円環に貼り替える（入力4=xmap, 5=ymap）---
         g += [
-            "[5:v]format=gray16le[xmap]",
-            "[6:v]format=gray16le[ymap]",
-            "[strip][xmap][ymap]remap=fill=black,format=rgb24[shaped]",
+            f"[4:v]scale={sw}:{sh}:flags=neighbor,format=rgb24[bars]",
+            f"[3:v]format=rgb24,{loop_mem}[mask]",
+            "[bars][mask]blend=all_mode=multiply:shortest=1,format=rgb24[strip0]",
         ]
-    else:
-        # --- 上下対称にして画面中央へ配置 ---
-        g += [
-            "[strip]split=2[sp_top][sp_bottom_src]",
-            "[sp_bottom_src]vflip[sp_bottom]",
-            "[sp_top][sp_bottom]vstack=inputs=2[stacked]",
-            f"[stacked]pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black,format=rgb24[shaped]",
-        ]
+        if b.spectrum_glow > 0:
+            ds = _glow_downsample_factor(b.spectrum_glow)
+            if ds > 1:
+                dw, dh = max(32, (sw // ds) // 2 * 2), max(16, (sh // ds) // 2 * 2)
+                g += [
+                    "[strip0]split=2[st_raw][st_b0]",
+                    f"[st_b0]scale={dw}:{dh}:flags=area,gblur=sigma={b.spectrum_glow / ds:.3f},scale={sw}:{sh}:flags=bilinear[st_glow]",
+                    "[st_raw][st_glow]blend=all_mode=screen,format=rgb24[strip]",
+                ]
+            else:
+                g += [
+                    "[strip0]split=2[st_raw][st_blur]",
+                    f"[st_blur]gblur=sigma={b.spectrum_glow}[st_glow]",
+                    "[st_raw][st_glow]blend=all_mode=screen,format=rgb24[strip]",
+                ]
+        else:
+            g += ["[strip0]null[strip]"]
 
-    g += ["[shaped]null[spec]"]
+        if b.is_circle:
+            ox, oy, _, _ = b.circle_box
+            g += [
+                f"[5:v]format=gray16le,{loop_mem}[xmap]",
+                f"[6:v]format=gray16le,{loop_mem}[ymap]",
+                "[strip][xmap][ymap]remap=fill=black,format=rgb24[shaped]",
+            ]
+        else:
+            ox = (W - sw) // 2
+            oy = (H - 2 * sh) // 2
+            if yuv_mode:
+                ox = ox // 2 * 2
+                oy = oy // 2 * 2
+            g += [
+                "[strip]split=2[sp_top][sp_bottom_src]",
+                "[sp_bottom_src]vflip[sp_bottom]",
+                "[sp_top][sp_bottom]vstack=inputs=2[shaped]",
+            ]
 
-    # --- 明るさをそのまま不透明度に変換して重ねる（黒い部分は完全に透明）---
-    k = b.spectrum_opacity / 3.0
-    g += [
-        f"[spec]format=rgba,colorchannelmixer=aa=0:ar={k:.4f}:ag={k:.4f}:ab={k:.4f}[spec_a]",
-        "[bg][spec_a]overlay=0:0:format=rgb:shortest=1[v_spec]",
-
-        # --- 文字レイヤーを重ねる ---
-        "[v_spec][2:v]overlay=0:0:format=rgb:eof_action=repeat[v_txt]",
-    ]
+        k = b.spectrum_opacity / 3.0
+        if yuv_mode:
+            g += [
+                f"[shaped]format=rgba,colorchannelmixer=aa=0:ar={k:.4f}:ag={k:.4f}:ab={k:.4f},format=yuva420p[spec_a]",
+                f"[bg][spec_a]overlay={ox}:{oy}:shortest=1[v_spec]",
+                "[2:v]format=yuva420p[txt]",
+                "[v_spec][txt]overlay=0:0:eof_action=repeat[v_txt]",
+            ]
+        else:
+            g += [
+                f"[shaped]format=rgba,colorchannelmixer=aa=0:ar={k:.4f}:ag={k:.4f}:ab={k:.4f}[spec_a]",
+                f"[bg][spec_a]overlay={ox}:{oy}:format=rgb:shortest=1[v_spec]",
+                "[v_spec][2:v]overlay=0:0:format=rgb:eof_action=repeat[v_txt]",
+            ]
 
     # --- 前後フェード（--preview のときは1枚だけなので掛けない）---
     vtail = []
@@ -397,7 +837,10 @@ def build_filtergraph(b: Brand, duration: float, with_audio: bool = True) -> str
         vtail.append(f"fade=t=in:st=0:d={b.fade_in}")
     if b.fade_out > 0:
         vtail.append(f"fade=t=out:st={fade_out_st:.3f}:d={b.fade_out}")
-    vtail.append("format=yuv420p" if with_audio else "format=rgb24")
+    if not yuv_mode:
+        vtail.append("format=rgb24")
+    elif not vtail:
+        vtail.append("null")
     g.append("[v_txt]" + ",".join(vtail) + "[vout]")
 
     if with_audio:
@@ -411,12 +854,36 @@ def build_filtergraph(b: Brand, duration: float, with_audio: bool = True) -> str
     return ";".join(g)
 
 
-# ============================================================ 5) レンダリング
+def _video_encoder_args(b: Brand, use_nvenc: bool, direct_rgba: bool = False) -> list[str]:
+    if use_nvenc:
+        nv_preset = b.preset if re.fullmatch(r"p[1-7]", b.preset) else NVENC_PRESETS.get(b.preset, "p4")
+        cq = max(1, min(51, int(b.crf) + 1))
+        args = [
+            "-c:v", "h264_nvenc", "-preset", nv_preset,
+            "-rc", "vbr", "-cq", str(cq), "-b:v", "0",
+            "-profile:v", "high", "-r", str(b.fps),
+        ]
+        if not direct_rgba:
+            args += ["-pix_fmt", "yuv420p"]
+        return args
+    return [
+        "-c:v", "libx264", "-preset", b.preset, "-crf", str(b.crf),
+        "-pix_fmt", "yuv420p", "-r", str(b.fps),
+    ]
+
+
+# ============================================================ 4) レンダリング
 def render(audio: Path, bg: Path, title: str, subtitle: str, out: Path,
            brand_path: Path | None = None, dry_run: bool = False, keep_layers: bool = False,
-           preview: float | None = None) -> Path:
+           preview: float | None = None, hwaccel: str | None = None,
+           encoder: str | None = None) -> Path:
     """preview に秒数を渡すと、その時点の1フレームだけをPNGで書き出す（設定の確認用）。"""
     b = Brand.load(brand_path)
+    if hwaccel is not None:
+        b.hwaccel = hwaccel
+    if encoder is not None:
+        b.encoder = encoder
+
     ffmpeg = ffmpeg_exe()
     dur = audio_duration(ffmpeg, audio)
     if preview is not None:
@@ -424,17 +891,28 @@ def render(audio: Path, bg: Path, title: str, subtitle: str, out: Path,
         b.fade_in = b.fade_out = 0.0     # 1枚だけなので前後フェードは無効化する
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    text_png = out.with_suffix(".text.png")
-    mask_png = out.with_suffix(".mask.png")
-    xmap_pgm = out.with_suffix(".xmap.pgm")
-    ymap_pgm = out.with_suffix(".ymap.pgm")
-    layers = [text_png, mask_png]
+    # ハードウェア経路の決定
+    ocl_dev: str | None = None
+    if b.hwaccel == "opencl":
+        ocl_dev = detect_opencl_device(ffmpeg) or "ocl:0"
+    elif b.hwaccel == "auto":
+        ocl_dev = detect_opencl_device(ffmpeg)
 
+    if b.encoder == "nvenc":
+        use_nvenc = True
+    elif b.encoder == "x264":
+        use_nvenc = False
+    else:
+        use_nvenc = detect_nvenc(ffmpeg)
+
+    use_opencl = ocl_dev is not None
+
+    text_png = out.with_suffix(".text.png")
     bg_png = out.with_suffix(".bg.png")
-    layers.append(bg_png)
+    layers: list[Path] = [bg_png, text_png]
+
     prepare_background(b, bg, bg_png)
     draw_text_layer(b, title, subtitle, text_png)
-    draw_bar_mask(b, mask_png)
 
     # --- バーの高さを、エディタと同じ計算で求める ---
     print(f"[+] 音声を解析中… ({b.spectrum_bars}本 / {b.spectrum_min_hz}〜{b.spectrum_max_hz}Hz"
@@ -454,59 +932,107 @@ def render(audio: Path, bg: Path, title: str, subtitle: str, out: Path,
               f"解析ゲイン({b.spectrum_gain_db}dB)を下げるか、バーの最大長を伸ばしてください")
 
     sw, sh = b.strip_size
-    cmd = [
-        ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-stats",
-        "-loop", "1", "-framerate", str(b.fps), "-i", str(bg_png),    # 0: 背景（整形済み）
-        "-i", str(audio),                                             # 1: 音声
-        "-i", str(text_png),                                          # 2: 文字レイヤー
-        "-loop", "1", "-framerate", str(b.fps), "-i", str(mask_png),  # 3: バー形状マスク
-        "-f", "rawvideo", "-pix_fmt", "gray",                         # 4: バーの帯（標準入力）
-        "-s", f"{b.spectrum_bars}x{sh}", "-r", str(b.fps), "-i", "pipe:0",
-    ]
-    if b.is_circle:
-        write_polar_maps(b, xmap_pgm, ymap_pgm)
-        layers += [xmap_pgm, ymap_pgm]
-        cmd += ["-loop", "1", "-framerate", str(b.fps), "-i", str(xmap_pgm),   # 5: xmap
-                "-loop", "1", "-framerate", str(b.fps), "-i", str(ymap_pgm)]   # 6: ymap
+    if use_opencl:
+        cl_file = _make_cl_path(out, keep_layers)
+        glow_size = write_opencl_kernel(b, dur, cl_file)
+        layers.append(cl_file)
 
-    cmd += ["-filter_complex", build_filtergraph(b, dur, with_audio=preview is None),
-            "-map", "[vout]"]
+        bw = (b.spectrum_bars + 1) // 2 * 2
+        direct_rgba = (preview is None) and use_nvenc
+        cmd = [
+            ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-stats",
+            "-init_hw_device", f"opencl={ocl_dev}", "-filter_hw_device", "ocl",
+            "-framerate", str(b.fps), "-i", str(bg_png),                  # 0: 背景（1枚のみGPUへ）
+            "-i", str(audio),                                             # 1: 音声
+            "-framerate", str(b.fps), "-i", str(text_png),                # 2: 文字（1枚のみGPUへ）
+            "-f", "rawvideo", "-pix_fmt", "rgba",                         # 3: バー高さ配列
+            "-s", f"{bw}x2", "-r", str(b.fps), "-i", "pipe:0",
+        ]
+        fg = build_opencl_filtergraph(
+            b, dur, cl_file, glow_size,
+            with_audio=preview is None, direct_nvenc_rgba=direct_rgba)
+        frame_iter = spectrum.bar_height_frames(values)
+        backend_label = f"OpenCL + {'h264_nvenc' if use_nvenc else 'libx264'}"
+    else:
+        mask_png = out.with_suffix(".mask.png")
+        use_mono_fast = (preview is None) and b.is_white_mono
+        draw_bar_mask(b, mask_png, gray=use_mono_fast)
+        layers.append(mask_png)
+
+        cmd = [
+            ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-stats",
+            "-framerate", str(b.fps), "-i", str(bg_png),                  # 0: 背景（メモリ内ループ）
+            "-i", str(audio),                                             # 1: 音声
+            "-i", str(text_png),                                          # 2: 文字レイヤー
+            "-framerate", str(b.fps), "-i", str(mask_png),                # 3: バー形状マスク
+            "-f", "rawvideo", "-pix_fmt", "gray",                         # 4: バーの帯（標準入力）
+            "-s", f"{b.spectrum_bars}x{sh}", "-r", str(b.fps), "-i", "pipe:0",
+        ]
+        if b.is_circle:
+            xmap_pgm = out.with_suffix(".xmap.pgm")
+            ymap_pgm = out.with_suffix(".ymap.pgm")
+            write_polar_maps(b, xmap_pgm, ymap_pgm, cropped=True)
+            layers += [xmap_pgm, ymap_pgm]
+            cmd += ["-framerate", str(b.fps), "-i", str(xmap_pgm),        # 5: xmap
+                    "-framerate", str(b.fps), "-i", str(ymap_pgm)]        # 6: ymap
+        if use_mono_fast:
+            uv_pgm = out.with_suffix(".uv128.pgm")
+            if b.is_circle:
+                _, _, box_w, box_h = b.circle_box
+            else:
+                box_w, box_h = sw, 2 * sh
+            _write_uv128_pgm(box_w // 2, box_h // 2, uv_pgm)
+            layers.append(uv_pgm)
+            cmd += ["-framerate", str(b.fps), "-i", str(uv_pgm)]          # 5 or 7: 定数UV
+
+        fg = build_filtergraph(b, dur, with_audio=preview is None, use_mono_fast=use_mono_fast)
+        frame_iter = spectrum.strip_frames(values, sh)
+        direct_rgba = False
+        backend_label = f"CPU + {'h264_nvenc' if use_nvenc else 'libx264'}"
+
+    cmd += ["-filter_complex", fg, "-map", "[vout]"]
     if preview is not None:
         cmd += ["-frames:v", "1", str(out)]
     else:
         cmd += [
             "-map", "[aout]",
-            "-c:v", "libx264", "-preset", b.preset, "-crf", str(b.crf),
-            "-pix_fmt", "yuv420p", "-r", str(b.fps),
+            *_video_encoder_args(b, use_nvenc, direct_rgba=direct_rgba),
             "-c:a", "aac", "-b:a", b.audio_bitrate, "-ar", "48000",
             "-movflags", "+faststart", "-shortest", str(out),
         ]
+
     if dry_run:
         print(" ".join(cmd))
+        if not keep_layers:
+            for f in layers:
+                f.unlink(missing_ok=True)
         return out
 
     if preview is not None:
         print(f"[preview] {title} / {preview:.1f}s の1フレーム -> {out}")
     else:
-        print(f"[render] {title} / {dur:.1f}s ({b.spectrum_shape}) -> {out}")
+        print(f"[render] {title} / {dur:.1f}s ({b.spectrum_shape}, {backend_label}) -> {out}")
 
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     try:
-        for frame in spectrum.strip_frames(values, sh):
-            proc.stdin.write(frame)
-        proc.stdin.close()
-    except BrokenPipeError:                       # ffmpeg 側が先に終わった/中止された
-        pass
-    if proc.wait() != 0:
-        raise subprocess.CalledProcessError(proc.returncode, cmd)
-    if not keep_layers:
-        for f in layers:
-            f.unlink(missing_ok=True)
+        try:
+            for frame in frame_iter:
+                proc.stdin.write(frame)
+            proc.stdin.close()
+        except OSError:                           # ffmpeg の先行終了（Windows は EINVAL）
+            pass
+        if proc.wait() != 0:
+            raise subprocess.CalledProcessError(proc.returncode, cmd)
+    finally:
+        if not keep_layers:
+            for f in layers:
+                f.unlink(missing_ok=True)
     print(f"[done] {out} ({out.stat().st_size / 1e6:.1f} MB)")
     return out
 
 
 def main(argv: list[str] | None = None) -> int:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")   # 出力先がパイプの場合の cp932 対策
     p = argparse.ArgumentParser(description="背景画像・音声・曲名からスペクトラム付き動画を作る")
     p.add_argument("--audio", required=True, type=Path, help="音声ファイル (wav/mp3/flac)")
     p.add_argument("--bg", required=True, type=Path, help="背景イラスト (png/jpg)")
@@ -518,12 +1044,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--keep-layers", action="store_true", help="中間ファイルを残す（確認用）")
     p.add_argument("--preview", type=float, metavar="SEC",
                    help="その秒数の1フレームだけをPNGで書き出す（設定の確認用・数秒で終わる）")
+    p.add_argument("--hwaccel", choices=("auto", "opencl", "cpu"), default=None,
+                   help="合成バックエンド（既定: auto = OpenCL優先、非対応時はCPU最適化）")
+    p.add_argument("--encoder", choices=("auto", "nvenc", "x264"), default=None,
+                   help="動画エンコーダ（既定: auto = NVENC優先、非対応時はlibx264）")
     a = p.parse_args(argv)
 
     for f in (a.audio, a.bg):
         if not f.exists():
             raise SystemExit(f"ファイルがありません: {f}")
-    render(a.audio, a.bg, a.title, a.subtitle, a.out, a.brand, a.dry_run, a.keep_layers, a.preview)
+    render(a.audio, a.bg, a.title, a.subtitle, a.out, a.brand, a.dry_run, a.keep_layers,
+           a.preview, a.hwaccel, a.encoder)
     return 0
 
 
